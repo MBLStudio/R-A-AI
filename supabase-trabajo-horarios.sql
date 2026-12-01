@@ -70,7 +70,42 @@ INSERT INTO trabajo_turnos (user_name, fecha, tipo, tramos, nota) VALUES
   ('rut', '2026-11-26', 'libre',   '[]', NULL),
   ('rut', '2026-11-27', 'libre',   '[]', NULL),
   ('rut', '2026-11-28', 'trabajo', '[{"inicio":"15:00","fin":"21:00"}]', NULL),
-  ('rut', '2026-11-29', 'trabajo', '[{"inicio":"12:00","fin":"20:00"}]', 'Pausa 14:30–15:00')
+  ('rut', '2026-11-29', 'trabajo', '[{"inicio":"12:00","fin":"20:00"}]', 'Pausa 14:30–15:00'),
+  -- Semana del 30 de noviembre al 6 de diciembre · 28 h 30 min
+  ('rut', '2026-11-30', 'trabajo', '[{"inicio":"10:00","fin":"14:30"}]', NULL),
+  ('rut', '2026-12-01', 'trabajo', '[{"inicio":"10:00","fin":"15:00"}]', NULL),
+  ('rut', '2026-12-02', 'trabajo', '[{"inicio":"10:00","fin":"17:00"}]', NULL),
+  ('rut', '2026-12-03', 'trabajo', '[{"inicio":"10:00","fin":"17:00"}]', NULL),
+  ('rut', '2026-12-04', 'libre',   '[]', NULL),
+  ('rut', '2026-12-05', 'trabajo', '[{"inicio":"10:00","fin":"15:00"}]', NULL),
+  ('rut', '2026-12-06', 'libre',   '[]', NULL),
+
+  -- Semana del 7 al 13 de diciembre · 30 h
+  ('rut', '2026-12-07', 'trabajo', '[{"inicio":"15:00","fin":"21:00"}]', 'Pausa 17:00–17:30'),
+  ('rut', '2026-12-08', 'libre',   '[]', NULL),
+  ('rut', '2026-12-09', 'libre',   '[]', NULL),
+  ('rut', '2026-12-10', 'trabajo', '[{"inicio":"16:00","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-11', 'trabajo', '[{"inicio":"15:30","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-12', 'trabajo', '[{"inicio":"15:30","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-13', 'trabajo', '[{"inicio":"12:00","fin":"20:00"}]', NULL),
+
+  -- Semana del 14 al 20 de diciembre · 30 h
+  ('rut', '2026-12-14', 'trabajo', '[{"inicio":"10:00","fin":"15:00"}]', NULL),
+  ('rut', '2026-12-15', 'trabajo', '[{"inicio":"10:00","fin":"16:30"}]', 'Pausa 13:30–14:00'),
+  ('rut', '2026-12-16', 'libre',   '[]', NULL),
+  ('rut', '2026-12-17', 'trabajo', '[{"inicio":"10:00","fin":"16:30"}]', NULL),
+  ('rut', '2026-12-18', 'libre',   '[]', NULL),
+  ('rut', '2026-12-19', 'trabajo', '[{"inicio":"10:00","fin":"14:00"}]', NULL),
+  ('rut', '2026-12-20', 'trabajo', '[{"inicio":"12:00","fin":"20:00"}]', NULL),
+
+  -- Semana del 21 al 27 de diciembre · 20 h
+  ('rut', '2026-12-21', 'trabajo', '[{"inicio":"17:00","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-22', 'trabajo', '[{"inicio":"17:00","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-23', 'trabajo', '[{"inicio":"17:00","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-24', 'trabajo', '[{"inicio":"15:00","fin":"19:00"}]', NULL),
+  ('rut', '2026-12-25', 'libre',   '[]', NULL),
+  ('rut', '2026-12-26', 'libre',   '[]', NULL),
+  ('rut', '2026-12-27', 'trabajo', '[{"inicio":"16:00","fin":"20:00"}]', NULL)
 ON CONFLICT (user_name, fecha) DO UPDATE SET
   tipo       = EXCLUDED.tipo,
   tramos     = EXCLUDED.tramos,
@@ -109,7 +144,7 @@ ON CONFLICT (user_name, fecha) DO UPDATE SET
   updated_at = NOW();
 
 -- Comprobación: horas por semana y persona
---   Rut: 25 · 30 · 30 · 27 · 29,5 · 30 · 30
+--   Rut: 25 · 30 · 30 · 27 · 29,5 · 30 · 30 · 28,5 · 30 · 30 · 20
 --   Alejandro: 39 (31 la semana del 2 nov, 23 la del 7 dic, 32 la del 21 dic
 --              y 32 la del 28 dic, que solo llega hasta el jueves 31)
 SELECT
