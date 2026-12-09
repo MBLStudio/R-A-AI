@@ -21,8 +21,9 @@ CREATE TABLE IF NOT EXISTS sorpresa (
 -- Fila única inicial (el texto se precarga en el editor; Alejandro revisa y guarda)
 INSERT INTO sorpresa (id) VALUES ('principal') ON CONFLICT DO NOTHING;
 
--- Sin auth en la app → RLS desactivado (igual que el resto de tablas)
-ALTER TABLE sorpresa DISABLE ROW LEVEL SECURITY;
+-- Bajo llave, como el resto: RLS sin políticas. La app entra por
+-- el proxy /api/db con la service_role, que salta RLS.
+ALTER TABLE sorpresa ENABLE ROW LEVEL SECURITY;
 
 -- Si ya habías creado la tabla con la versión anterior (foto_url), migra así:
 --   ALTER TABLE sorpresa ADD COLUMN IF NOT EXISTS fotos TEXT[] NOT NULL DEFAULT '{}';

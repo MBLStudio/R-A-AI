@@ -1,9 +1,5 @@
-import { createClient } from "@supabase/supabase-js";
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+// Por el proxy, como el resto: con RLS activo la anon key no ve nada.
+import { supabase } from "./supabase";
 
 export interface UserProfile {
   user_name: string;

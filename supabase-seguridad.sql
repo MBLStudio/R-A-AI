@@ -23,6 +23,36 @@
 --   Es idempotente: ejecútalo las veces que quieras.
 -- ============================================================
 
+
+-- ============================================================
+-- ANTES: QUÉ HAY ABIERTO  (solo lee, no cambia nada)
+-- Tablas sin RLS, políticas que existan, vistas que anon puede
+-- leer (si no son security_invoker saltan el RLS de sus tablas)
+-- y funciones security definer que anon puede ejecutar.
+-- Lo ideal: que solo salgan tablas sin RLS, y que tras el bloque
+-- de abajo no salga nada.
+-- ============================================================
+SELECT 'tabla sin RLS' AS que, c.relname AS nombre, '' AS detalle
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity
+UNION ALL
+SELECT 'política', tablename || '.' || policyname, array_to_string(roles, ',') || ' · ' || cmd
+FROM pg_policies WHERE schemaname = 'public'
+UNION ALL
+SELECT 'vista', c.relname,
+  CASE WHEN coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%'
+       THEN 'security_invoker' ELSE 'salta RLS' END
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind IN ('v', 'm')
+  AND has_table_privilege('anon', c.oid, 'SELECT')
+UNION ALL
+SELECT 'función security definer', p.proname, pg_get_function_identity_arguments(p.oid)
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public' AND p.prosecdef
+  AND has_function_privilege('anon', p.oid, 'EXECUTE')
+ORDER BY 1, 2;
+
+
 DO $$
 DECLARE
   t   record;
@@ -33,7 +63,7 @@ BEGIN
     FROM pg_class c
     JOIN pg_namespace ns ON ns.oid = c.relnamespace
     WHERE ns.nspname = 'public'
-      AND c.relkind = 'r'          -- solo tablas normales
+      AND c.relkind IN ('r', 'p')  -- tablas normales y particionadas
       AND NOT c.relrowsecurity      -- las que aún no lo tienen
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.relname);
