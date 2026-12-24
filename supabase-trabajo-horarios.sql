@@ -105,7 +105,33 @@ INSERT INTO trabajo_turnos (user_name, fecha, tipo, tramos, nota) VALUES
   ('rut', '2026-12-24', 'trabajo', '[{"inicio":"15:00","fin":"19:00"}]', NULL),
   ('rut', '2026-12-25', 'libre',   '[]', NULL),
   ('rut', '2026-12-26', 'libre',   '[]', NULL),
-  ('rut', '2026-12-27', 'trabajo', '[{"inicio":"16:00","fin":"20:00"}]', NULL)
+  ('rut', '2026-12-27', 'trabajo', '[{"inicio":"16:00","fin":"20:00"}]', NULL),
+  -- Semana del 28 de diciembre al 3 de enero · 22 h
+  ('rut', '2026-12-28', 'trabajo', '[{"inicio":"17:00","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-29', 'trabajo', '[{"inicio":"16:30","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-30', 'trabajo', '[{"inicio":"15:30","fin":"21:00"}]', NULL),
+  ('rut', '2026-12-31', 'trabajo', '[{"inicio":"15:00","fin":"19:00"}]', NULL),
+  ('rut', '2027-01-01', 'libre',   '[]', NULL),
+  ('rut', '2027-01-02', 'trabajo', '[{"inicio":"17:00","fin":"21:00"}]', NULL),
+  ('rut', '2027-01-03', 'libre',   '[]', NULL),
+
+  -- Del 4 al 10 de enero · vacaciones
+  ('rut', '2027-01-04', 'vacaciones', '[]', NULL),
+  ('rut', '2027-01-05', 'vacaciones', '[]', NULL),
+  ('rut', '2027-01-06', 'vacaciones', '[]', NULL),
+  ('rut', '2027-01-07', 'vacaciones', '[]', NULL),
+  ('rut', '2027-01-08', 'vacaciones', '[]', NULL),
+  ('rut', '2027-01-09', 'vacaciones', '[]', NULL),
+  ('rut', '2027-01-10', 'vacaciones', '[]', NULL),
+
+  -- Semana del 11 al 17 de enero · 30 h
+  ('rut', '2027-01-11', 'trabajo', '[{"inicio":"16:00","fin":"21:00"}]', NULL),
+  ('rut', '2027-01-12', 'libre',   '[]', NULL),
+  ('rut', '2027-01-13', 'libre',   '[]', NULL),
+  ('rut', '2027-01-14', 'trabajo', '[{"inicio":"15:00","fin":"21:00"}]', NULL),
+  ('rut', '2027-01-15', 'trabajo', '[{"inicio":"17:00","fin":"21:00"}]', NULL),
+  ('rut', '2027-01-16', 'trabajo', '[{"inicio":"14:00","fin":"21:00"}]', 'Pausa 18:00–18:30'),
+  ('rut', '2027-01-17', 'trabajo', '[{"inicio":"12:00","fin":"20:00"}]', NULL)
 ON CONFLICT (user_name, fecha) DO UPDATE SET
   tipo       = EXCLUDED.tipo,
   tramos     = EXCLUDED.tramos,
@@ -144,7 +170,7 @@ ON CONFLICT (user_name, fecha) DO UPDATE SET
   updated_at = NOW();
 
 -- Comprobación: horas por semana y persona
---   Rut: 25 · 30 · 30 · 27 · 29,5 · 30 · 30 · 28,5 · 30 · 30 · 20
+--   Rut: 25 · 30 · 30 · 27 · 29,5 · 30 · 30 · 28,5 · 30 · 30 · 20 · 22 · vacaciones · 30
 --   Alejandro: 39 (31 la semana del 2 nov, 23 la del 7 dic, 32 la del 21 dic
 --              y 32 la del 28 dic, que solo llega hasta el jueves 31)
 SELECT
