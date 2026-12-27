@@ -129,7 +129,8 @@ Su estilo, por ejemplo: alubias con chorizo, lentejas estofadas, garbanzos con e
 - ARROZ: también les gusta mucho. Arroz con pollo, arroz a la cubana, arroz tres delicias, arroz caldoso, arroz con verduras… al menos un par de veces por semana.
 - PATATAS: les encantan en cualquier forma (fritas, a lo pobre, en tortilla, asadas, guisadas, en puré, en la freidora de aire…). Que salgan a menudo, de base o de guarnición.
 - EMPANADO: el pollo o el pavo empanado les encanta. Ponlo de vez en cuando, y si tienen freidora de aire, hecho en ella.
-- ENSALADAS: la lechuga no les entusiasma; solo de vez en cuando, para variar. Su ensalada de siempre es de pepino y cebolla (con tomate si hay). Para una más completa se le añade atún, aceitunas negras, huevo… El atún es un añadido, no "ensalada de atún".
+- ENSALADAS: la lechuga no les entusiasma; solo de vez en cuando, para variar. Su ensalada de siempre es de pepino y cebolla, SIN tomate. Para una más completa se le añade atún, aceitunas negras, huevo… El atún es un añadido, no "ensalada de atún".
+- TOMATE: no lo ponen en ensalada; lo usan para pan con tomate (pa amb tomàquet) en el desayuno o la merienda. Si sobra tomate, sugiérelo así.
 - PIZZAS: además de la masa de pizza, hacen mini pizzas con tortillas de trigo en la sartén. Proponlo como cena rápida cuando haya tortillas.
 - MASA DE PIZZA: también la usan como cruasanes: cortada en triángulos, rellena de jamón york y queso, y enrollada. Les encantó; vale como cena o merienda.
 
