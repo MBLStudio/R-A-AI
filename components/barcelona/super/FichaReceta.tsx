@@ -34,8 +34,11 @@ export function FichaReceta({ receta, previa, quien, lista, onCerrar, onCambio, 
   const [actual, setActual] = useState<Receta | null>(receta);
   const [raciones, setRaciones] = useState(2);
   const [aviso, setAviso] = useState<string | null>(null);
-  const [ocupado, setOcupado] = useState<null | "pasos" | "foto" | "guardar">(null);
+  const [ocupado, setOcupado] = useState<null | "pasos" | "foto" | "guardar" | "variante">(null);
   const [eligiendoDia, setEligiendoDia] = useState(false);
+  const [editandoComo, setEditandoComo] = useState(false);
+  const [textoComo, setTextoComo] = useState("");
+  const [cambioVersion, setCambioVersion] = useState("");
   const refFoto = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -43,6 +46,8 @@ export function FichaReceta({ receta, previa, quien, lista, onCerrar, onCambio, 
     setRaciones(receta?.raciones ?? previa?.raciones ?? 2);
     setAviso(null);
     setEligiendoDia(false);
+    setEditandoComo(false);
+    setCambioVersion("");
   }, [receta, previa]);
 
   // La última receta se queda mientras la hoja baja, para que no se vacíe a medio cerrar
@@ -123,6 +128,24 @@ export function FichaReceta({ receta, previa, quien, lista, onCerrar, onCambio, 
     decir("¡Qué buena pinta! 📸");
   };
 
+  const guardarComo = async () => {
+    await cambiar({ como_la_hacemos: textoComo.trim() || null });
+    setEditandoComo(false);
+    decir("Apuntado: la IA lo tendrá en cuenta 👌");
+  };
+
+  const otraVersion = async () => {
+    if (!actual) return;
+    setOcupado("variante");
+    const res = await pedirACocina({ accion: "variante", receta_id: actual.id, idea: cambioVersion.trim() }, quien);
+    setOcupado(null);
+    if (!res.ok || !res.receta) return decir(res.ok ? "No ha salido. Prueba otra vez." : res.error);
+    setActual({ ...res.receta, ingredientes: res.receta.ingredientes ?? [], pasos: res.receta.pasos ?? [], etiquetas: res.receta.etiquetas ?? [] });
+    setCambioVersion("");
+    onCambio();
+    decir("Versión nueva guardada en el recetario ✨");
+  };
+
   const borrar = async () => {
     if (!actual || !confirm(`¿Borrar "${actual.nombre}" del recetario?`)) return;
     const ok = await borrarReceta(actual.id);
@@ -163,6 +186,7 @@ export function FichaReceta({ receta, previa, quien, lista, onCerrar, onCambio, 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "10px 0 0" }}>
         {r.tiempo_min && <Chip>⏱ {r.tiempo_min} min</Chip>}
         {r.dificultad && <Chip>{DIFICULTAD[r.dificultad]}</Chip>}
+        {actual?.variante_de && <Chip color={BCN.sol}>✨ otra versión</Chip>}
         {r.etiquetas.map((e) => <Chip key={e} color={VERDE}>{e}</Chip>)}
       </div>
 
@@ -210,6 +234,35 @@ export function FichaReceta({ receta, previa, quien, lista, onCerrar, onCambio, 
                 <DiaFijo key={d} activo={actual.dia_fijo === i + 1} onClick={() => cambiar({ dia_fijo: i + 1 })}>{d.slice(0, 3)}</DiaFijo>
               ))}
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Cómo la hacéis vosotros */}
+      {guardada && actual && (
+        <div style={{ marginTop: 16 }}>
+          <Etiqueta>Cómo la hacéis vosotros</Etiqueta>
+          {editandoComo ? (
+            <>
+              <textarea autoFocus value={textoComo} onChange={(e) => setTextoComo(e.target.value)} rows={3}
+                placeholder="Ej: con chorizo en vez de bacon, más ajo, en la freidora a 200 °C…"
+                style={{ width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: 12, border: `1px solid ${BCN.arenaOsc}`, fontSize: 14, fontFamily: "inherit", resize: "vertical", background: "white", color: BCN.tinta }} />
+              <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                <AccionSuave onClick={() => setEditandoComo(false)}>Cancelar</AccionSuave>
+                <AccionSuave onClick={guardarComo}>💾 Guardar</AccionSuave>
+              </div>
+            </>
+          ) : (
+            <button onClick={() => { setTextoComo(actual.como_la_hacemos ?? ""); setEditandoComo(true); }}
+              style={{
+                width: "100%", padding: "11px 13px", borderRadius: 14, cursor: "pointer", textAlign: "left",
+                border: `1px ${actual.como_la_hacemos ? "solid" : "dashed"} ${BCN.arenaOsc}`, background: "white",
+              }}>
+              <span style={{ display: "block", fontSize: 14, color: actual.como_la_hacemos ? BCN.tinta : BCN.humo, lineHeight: 1.5, whiteSpace: "pre-line" }}>
+                {actual.como_la_hacemos || "Contad vuestro truco o cómo la cambiáis: la IA lo recordará."}
+              </span>
+              <span style={{ display: "block", fontSize: 12, color: VERDE, fontWeight: 600, marginTop: 4 }}>✏️ {actual.como_la_hacemos ? "Cambiar" : "Escribir"}</span>
+            </button>
           )}
         </div>
       )}
@@ -288,6 +341,23 @@ export function FichaReceta({ receta, previa, quien, lista, onCerrar, onCambio, 
           <p style={{ fontSize: 13, color: BCN.humo, margin: 0 }}>Guardadla y os escribo los pasos.</p>
         )}
       </div>
+
+      {/* Otra versión */}
+      {guardada && (
+        <div style={{ marginTop: 20 }}>
+          <Etiqueta>¿Os apetece cambiarla?</Etiqueta>
+          {ocupado === "variante" ? (
+            <Pensando texto="Pensando otra versión" />
+          ) : (
+            <>
+              <input value={cambioVersion} onChange={(e) => setCambioVersion(e.target.value)}
+                placeholder="¿Qué cambio? (opcional) Ej: con pollo, al horno, más ligera…"
+                style={{ width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: 12, border: `1px solid ${BCN.arenaOsc}`, fontSize: 14, background: "white", color: BCN.tinta, marginBottom: 8 }} />
+              <BotonIA onClick={otraVersion}>Dame otra versión</BotonIA>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Inspiración */}
       <div style={{ marginTop: 20 }}>

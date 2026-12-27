@@ -4,7 +4,8 @@ import { supabase } from "@/lib/supabase";
 import { getTurnos, sumarDias, fechaCorta, textoTramos, type Turno } from "@/lib/barcelona/trabajo";
 import {
   SECCIONES, UBICACIONES, EQUIPOS, EQUIPOS_INICIALES, avisoAlergia, mismoProducto, seccionDe, ubicacionDe,
-  calcularCompra, anadirALista,
+  calcularCompra, anadirALista, necesidades, partesDeLaOlla, OBJETIVOS,
+  type Perfil, type Extras, type Persona, type Ticket, type Merienda, type ProductoComprado,
   type Receta, type RecetaNueva, type ItemNevera, type ItemLista, type Momento, type Hueco, type Equipo,
   type PeticionCocina, type RespuestaCocina, type Seccion, type Unidad, type Ubicacion,
   type SesionBatch, type ResumenSemana, type Propuesta, type ProductoInventario, type CompraDelMenu,
@@ -26,6 +27,9 @@ import {
      · importar  → una receta a partir de un enlace o un texto
                    (TikTok, Pinterest, un blog…)
      · pasos     → la elaboración de una receta que aún no la tiene
+     · variante  → otra versión de una receta suya
+     · merienda  → ideas de merienda según el objetivo de cada uno
+     · ticket    → lo comprado, a partir de la foto del ticket
      · batch     → cómo cocinar de una sentada lo de varios días
      · resumen   → cómo habéis comido una semana, sin sermones
 
@@ -107,9 +111,28 @@ async function equipos(): Promise<Equipo[]> {
   return Array.isArray(valor) ? (valor.filter((e) => typeof e === "string" && e in EQUIPOS) as Equipo[]) : EQUIPOS_INICIALES;
 }
 
+async function perfiles(): Promise<Perfil[]> {
+  const { data } = await supabase.from("super_perfiles").select("*");
+  return ((data ?? []) as Perfil[]).map((p) => ({ ...p, peso_kg: Number(p.peso_kg), objetivo: p.objetivo ?? "mantener" }));
+}
+
+const NOMBRE: Record<Persona, string> = { alejandro: "Alejandro", rut: "Rut" };
+
+/** El objetivo de cada uno, lo que necesita y cuánto se sirve de cada plato. */
+function textoObjetivos(ps: Perfil[]): string {
+  if (!ps.length) return "";
+  const partes = partesDeLaOlla(ps);
+  const lineas = ps.map((p) => {
+    const n = necesidades(p);
+    const o = OBJETIVOS[p.objetivo] ?? OBJETIVOS.mantener;
+    return `- ${NOMBRE[p.persona]}: ${o.label.toUpperCase()}. Unas ${n.kcal} kcal y ${n.proteinas} g de proteína al día${ps.length > 1 ? `; de cada plato se sirve el ${partes[p.persona]} %` : ""}.${p.no_le_gusta ? ` No le gusta tanto: ${p.no_le_gusta} (en su plato no se pone).` : ""}`;
+  });
+  return `\nSus objetivos (comen lo mismo, cada uno con su cantidad y su toque):\n${lineas.join("\n")}\n`;
+}
+
 /** Quiénes son, cómo cocinan y lo que no se negocia. Igual para todas las acciones. */
 async function voz(fecha: string): Promise<string> {
-  const hay = await equipos();
+  const [hay, ps] = await Promise.all([equipos(), perfiles()]);
   const tienen = hay.map((e) => EQUIPOS[e].label.toLowerCase()).join(", ");
   const faltan = (Object.keys(EQUIPOS) as Equipo[]).filter((e) => !hay.includes(e)).map((e) => EQUIPOS[e].label.toLowerCase());
 
@@ -120,7 +143,8 @@ Cómo viven:
 - Rut trabaja en tienda con turnos que cambian. Los días que trabaja a la hora de comer se lleva la comida en tupper: el tupper es SOLO para ella y solo esos días.
 - Normalmente cocinan por la noche la cena y, cuando toca tupper, también la comida del día siguiente.
 - Compran en súper de barrio (Mercadona, Bonpreu, Lidl) y en mercado. Presupuesto ajustado: buena relación calidad-precio.
-
+- Van al gimnasio unas tres veces por semana.
+${textoObjetivos(ps)}
 Su cocina: ${tienen}.${faltan.length ? ` NO tienen ${faltan.join(", ")}: ninguna receta puede necesitarlo.` : ""}${hay.includes("airfryer") ? " Tienen freidora de aire: úsala cuando encaje (patatas, empanados, pollo, verduras asadas), que ahorra aceite y tiempo." : ""}
 
 Lo que buscan: COMIDA DE CASA DE TODA LA VIDA. Sobre todo española, y también los básicos de fuera que come todo el mundo. Sencilla pero no básica: platos reconocibles, con sabor y bien hechos, como los haría una madre. Se vale algún toque que los haga especiales, pero sin convertirlos en otra cosa.
@@ -128,6 +152,7 @@ Su estilo, por ejemplo: alubias con chorizo, lentejas estofadas, garbanzos con e
 - POLLO: lo comen mucho y les gusta. Ponlo a menudo (unas tres veces por semana entre comidas y cenas) y cada vez de una forma distinta: al ajillo, en pepitoria, al limón, en salsa, empanado, a la plancha con verduras, en fajitas, con arroz, guisado con patatas…
 - ARROZ: también les gusta mucho. Arroz con pollo, arroz a la cubana, arroz tres delicias, arroz caldoso, arroz con verduras… al menos un par de veces por semana.
 - PATATAS: les encantan en cualquier forma (fritas, a lo pobre, en tortilla, asadas, guisadas, en puré, en la freidora de aire…). Que salgan a menudo, de base o de guarnición.
+- TORTILLA DE PATATAS: la hacen de chorizo o de queso de cabra.
 - EMPANADO: el pollo o el pavo empanado les encanta. Ponlo de vez en cuando, y si tienen freidora de aire, hecho en ella.
 - ENSALADAS: la lechuga no les entusiasma; solo de vez en cuando, para variar. Su ensalada de siempre es de pepino y cebolla, SIN tomate. Para una más completa se le añade atún, aceitunas negras, huevo… El atún es un añadido, no "ensalada de atún".
 - TOMATE: no lo ponen en ensalada; lo usan para pan con tomate (pa amb tomàquet) en el desayuno o la merienda. Si sobra tomate, sugiérelo así.
@@ -140,7 +165,7 @@ Lo que no se negocia:
 - Comen poco pescado: como mucho una vez por semana, y a la española y sencillo (merluza en salsa verde, bacalao con tomate, atún con tomate…).
 
 Es ${temporada(fecha)}: tira de producto de temporada y de mercado.
-Platos equilibrados: proteína, verdura y un hidrato, como se ha comido siempre en casa. Alejandro hace deporte: en los platos principales, unos 25-35 g de proteína por ración cuando encaje.
+Platos equilibrados: proteína, verdura y un hidrato, como se ha comido siempre en casa. Como van al gimnasio, en los platos principales unos 25-35 g de proteína por ración cuando encaje.
 
 Formato: nombres de platos cortos y con gancho, en español de España. Ingredientes con nombres genéricos de súper, sin marcas. Cantidades realistas en estas unidades: g, ml, ud (unidades), cda (cucharada), cdta (cucharadita), pizca. Cantidad 0 = al gusto. Valores nutricionales por ración, estimados con criterio a partir de los ingredientes.`;
 }
@@ -148,17 +173,22 @@ Formato: nombres de platos cortos y con gancho, en español de España. Ingredie
 async function gustos(): Promise<{ texto: string; recetas: Receta[] }> {
   const { data } = await supabase
     .from("super_recetas")
-    .select("id, nombre, valoracion, etiquetas, ultima_vez, veces, fijo, dia_fijo")
+    .select("id, nombre, valoracion, etiquetas, ultima_vez, veces, fijo, dia_fijo, como_la_hacemos")
     .limit(500);
   const recetas = (data ?? []) as Receta[];
   const nombres = (v: string) => recetas.filter((r) => r.valoracion === v).map((r) => r.nombre);
   const encanta = nombres("encanta");
   const bien = nombres("bien");
   const nunca = nombres("nunca");
+  const comoLasHacen = recetas
+    .filter((r) => r.como_la_hacemos?.trim() && r.valoracion !== "nunca")
+    .slice(0, 25)
+    .map((r) => `- ${r.nombre}: ${r.como_la_hacemos!.trim().replace(/\s+/g, " ").slice(0, 300)}`);
   const texto = [
     encanta.length ? `Les ENCANTA: ${encanta.join("; ")}.` : "",
     bien.length ? `Les gusta: ${bien.join("; ")}.` : "",
     nunca.length ? `NO quieren volver a comer (ni nada muy parecido): ${nunca.join("; ")}.` : "",
+    comoLasHacen.length ? `Cómo hacen ellos algunos platos (respétalo cuando los propongas o hagas versiones):\n${comoLasHacen.join("\n")}` : "",
   ].filter(Boolean).join("\n");
   return { texto: texto || "Todavía no han valorado ningún plato.", recetas };
 }
@@ -253,6 +283,25 @@ function conAviso(r: RecetaNueva): RecetaNueva {
 }
 
 /* ─── menú: proponer y aplicar ─────────────────────────────── */
+
+/** El toque de cada uno, corto y solo si dice algo. */
+function extrasValidos(x: unknown): Extras | null {
+  if (!x || typeof x !== "object") return null;
+  const salida: Extras = {};
+  for (const p of ["alejandro", "rut"] as Persona[]) {
+    const t = String((x as Record<string, unknown>)[p] ?? "").trim().slice(0, 80);
+    if (t && t !== "-" && !/^(nada|ninguno|igual)$/i.test(t)) salida[p] = t;
+  }
+  return Object.keys(salida).length ? salida : null;
+}
+
+const EXTRAS_ESQUEMA = {
+  type: "object", additionalProperties: false, required: ["alejandro", "rut"],
+  properties: {
+    alejandro: { type: "string", description: "Su toque en este plato, máximo 60 caracteres, o vacío." },
+    rut: { type: "string", description: "Su toque en este plato, máximo 60 caracteres, o vacío." },
+  },
+};
 
 const MAX_HUECOS = 14; // una semana por petición: así cabe en el tiempo de Vercel
 
@@ -370,6 +419,13 @@ Ahora organizas su MENÚ de comidas y cenas. Reglas:
 - Sus platos FIJOS (⭐) son los suyos de siempre: ponlos a menudo, cada uno al menos una vez cada dos semanas si no están ya en el menú cerca. Los que les encantan o les gustan, puedes repetirlos más o menos en uno de cada cuatro huecos. En los dos casos, usa el id exacto en "reutilizar" y no repitas nada comido en los últimos 10 días.
 - Nunca propongas nada de lo que NO quieren.
 - Las recetas nuevas, para 2 raciones y SIN pasos (los pasos se piden aparte cuando los quieran ver).
+- NOVEDADES: si ya tienen 8 o más platos suyos para repetir (abajo), usa sobre todo esos y propón solo 1 o 2 recetas nuevas por semana, que sean algo que no han probado nunca, con la etiqueta "nueva". Si tienen menos, puedes proponer más nuevas.
+
+LOS DOS COMEN EL MISMO PLATO. Cada uno se sirve su parte de la olla (la app ya lo calcula). En "extras" pon, para cada uno, un toque corto según su objetivo, o vacío si no hace falta:
+- A quien quiere ganar músculo: algo que sume energía y proteína sin cocinar aparte (+ aguacate, + un huevo, + pan, + queso, más arroz o patata…).
+- A quien quiere definir: más verdura o ensalada y menos hidrato o salsa, o la proteína a la plancha en vez de rebozada si es fácil.
+- A quien quiere mantenerse: normalmente vacío.
+- Nunca le pongas a nadie algo que no le gusta.
 
 LO QUE HAY EN CASA (te lo paso abajo, por orden de caducidad):
 - Prioriza lo que ya tienen, empezando por lo que caduca antes.
@@ -395,8 +451,8 @@ ${reutilizables || "Ninguno todavía."}
 ${deseo ? `\nLo que les apetece esta vez: ${deseo}` : ""}`;
 
   type Salida = {
-    reutilizar: { fecha: string; momento: Momento; receta_id: string }[];
-    nuevas: { fecha: string; momento: Momento; receta: RecetaNueva }[];
+    reutilizar: { fecha: string; momento: Momento; receta_id: string; extras: Extras }[];
+    nuevas: { fecha: string; momento: Momento; receta: RecetaNueva; extras: Extras }[];
   };
 
   const salida = await pedir<Salida>({
@@ -413,11 +469,12 @@ ${deseo ? `\nLo que les apetece esta vez: ${deseo}` : ""}`;
           type: "array",
           items: {
             type: "object", additionalProperties: false,
-            required: ["fecha", "momento", "receta_id"],
+            required: ["fecha", "momento", "receta_id", "extras"],
             properties: {
               fecha: { type: "string", description: "AAAA-MM-DD" },
               momento: { type: "string", enum: ["comida", "cena"] },
               receta_id: { type: "string" },
+              extras: EXTRAS_ESQUEMA,
             },
           },
         },
@@ -425,11 +482,12 @@ ${deseo ? `\nLo que les apetece esta vez: ${deseo}` : ""}`;
           type: "array",
           items: {
             type: "object", additionalProperties: false,
-            required: ["fecha", "momento", "receta"],
+            required: ["fecha", "momento", "receta", "extras"],
             properties: {
               fecha: { type: "string", description: "AAAA-MM-DD" },
               momento: { type: "string", enum: ["comida", "cena"] },
               receta: RECETA_SIN_PASOS,
+              extras: EXTRAS_ESQUEMA,
             },
           },
         },
@@ -446,7 +504,7 @@ ${deseo ? `\nLo que les apetece esta vez: ${deseo}` : ""}`;
     const receta = recetaPorId.get(r.receta_id);
     if (!pedidoIA.has(k) || asignado.has(k) || !receta || receta.valoracion === "nunca") continue;
     asignado.add(k);
-    propuestas.push({ fecha: r.fecha, momento: r.momento, receta_id: r.receta_id, receta: null });
+    propuestas.push({ fecha: r.fecha, momento: r.momento, receta_id: r.receta_id, receta: null, extras: extrasValidos(r.extras) });
   }
   for (const n of salida.nuevas ?? []) {
     const k = clavePlato(n);
@@ -455,7 +513,7 @@ ${deseo ? `\nLo que les apetece esta vez: ${deseo}` : ""}`;
     // Una receta con nueces no entra en el menú, aunque la IA la proponga
     if (avisoAlergia(receta)) continue;
     asignado.add(k);
-    propuestas.push({ fecha: n.fecha, momento: n.momento, receta_id: null, receta: { ...receta, origen: "ia" } });
+    propuestas.push({ fecha: n.fecha, momento: n.momento, receta_id: null, receta: { ...receta, origen: "ia" }, extras: extrasValidos(n.extras) });
   }
 
   propuestas.sort((a, b) => clavePlato(a).localeCompare(clavePlato(b)));
@@ -521,10 +579,10 @@ async function aplicar(propuestas: Propuesta[], quien: string, conCompra = false
     for (const r of (data ?? []) as { id: string }[]) existentes.add(r.id);
   }
 
-  const filas: { fecha: string; momento: Momento; receta_id: string; raciones: number; hecho: boolean; texto: null }[] = [];
+  const filas: { fecha: string; momento: Momento; receta_id: string; raciones: number; hecho: boolean; texto: null; extras: Extras | null }[] = [];
   for (const p of validas) {
     if (p.receta_id && existentes.has(p.receta_id)) {
-      filas.push({ fecha: p.fecha, momento: p.momento, receta_id: p.receta_id, raciones: 2, hecho: false, texto: null });
+      filas.push({ fecha: p.fecha, momento: p.momento, receta_id: p.receta_id, raciones: 2, hecho: false, texto: null, extras: extrasValidos(p.extras) });
     }
   }
 
@@ -543,7 +601,7 @@ async function aplicar(propuestas: Propuesta[], quien: string, conCompra = false
     // Supabase devuelve las filas en el orden en que se insertaron
     nuevas.forEach((n, i) => {
       const id = (data[i] as { id: string } | undefined)?.id;
-      if (id) filas.push({ fecha: n.fecha, momento: n.momento, receta_id: id, raciones: 2, hecho: false, texto: null });
+      if (id) filas.push({ fecha: n.fecha, momento: n.momento, receta_id: id, raciones: 2, hecho: false, texto: null, extras: extrasValidos(n.extras) });
     });
   }
 
@@ -979,6 +1037,183 @@ Escribe la elaboración de una receta que ya tienen: pasos claros, en orden, uno
   return { ok: true, receta: actualizada as Receta };
 }
 
+/* ─── otra versión de una receta suya ──────────────────────── */
+
+async function variante(recetaId: string, idea: string, quien: string): Promise<RespuestaCocina> {
+  const { data } = await supabase.from("super_recetas").select("*").eq("id", recetaId).maybeSingle();
+  const original = data as Receta | null;
+  if (!original) return { ok: false, error: "Esa receta ya no existe." };
+
+  const ingredientes = (original.ingredientes ?? [])
+    .map((i) => `- ${i.nombre}: ${i.cantidad ? `${i.cantidad} ${i.unidad}` : "al gusto"}`).join("\n");
+  const [sistemaBase, n] = await Promise.all([voz(hoyEnMadrid()), textoNevera()]);
+
+  const salida = await pedir<RecetaNueva>({
+    system: `${sistemaBase}
+
+Te piden OTRA VERSIÓN de un plato suyo: que se reconozca como el mismo plato, pero con un cambio que lo haga distinto (otra proteína, otra forma de cocinarlo, otra salsa o guarnición, otro relleno…). Nada de convertirlo en otra cosa ni de fusión rara.
+- Si te dicen qué cambio quieren, haz exactamente eso.
+- Si tienen apuntado cómo lo hacen ellos, parte de ahí.
+- Si encaja, aprovecha algo de lo que hay en casa.
+- 2 raciones, con pasos. El nombre tiene que dejar claro qué cambia ("Lentejas con chorizo… al estilo de la abuela", "Pizza de tortilla de trigo con pollo y barbacoa").`,
+    usuario: `Plato: ${original.nombre}${original.descripcion ? `\n${original.descripcion}` : ""}
+Ingredientes:
+${ingredientes || "(sin apuntar)"}${original.como_la_hacemos ? `\nCómo lo hacen ellos: ${original.como_la_hacemos}` : ""}
+${idea.trim() ? `\nEl cambio que quieren: ${idea.trim().slice(0, 300)}` : "\nElige tú el cambio."}
+
+En casa hay:
+${n.texto}`,
+    effort: "low",
+    maxTokens: 6000,
+    esquema: RECETA_COMPLETA,
+  });
+
+  if (!salida) return { ok: false, error: "La IA no ha podido pensar otra versión. Prueba otra vez." };
+  const receta = conAviso(sanear(salida, true));
+  if (avisoAlergia(receta)) return { ok: false, error: "La versión que ha salido lleva frutos secos. Prueba otra vez." };
+
+  const { data: creada, error } = await supabase
+    .from("super_recetas")
+    .insert({ ...receta, origen: "ia", creada_por: quien, variante_de: original.id })
+    .select().single();
+  if (error || !creada) return { ok: false, error: "No se ha podido guardar la versión nueva." };
+  return { ok: true, receta: creada as Receta };
+}
+
+/* ─── merienda según el objetivo ───────────────────────────── */
+
+async function merienda(persona: Persona): Promise<RespuestaCocina> {
+  const hoy = hoyEnMadrid();
+  const [ps, n, sistemaBase, hoyPlan] = await Promise.all([
+    perfiles(),
+    textoNevera(),
+    voz(hoy),
+    menuConRecetas(hoy, hoy),
+  ]);
+  const p = ps.find((x) => x.persona === persona);
+  if (!p) return { ok: false, error: "Antes, rellena sus datos en Ajustes (⚙️)." };
+  const nec = necesidades(p);
+  const o = OBJETIVOS[p.objetivo] ?? OBJETIVOS.mantener;
+  const comidas = hoyPlan.huecos
+    .map((h) => `${h.momento}: ${h.receta_id ? hoyPlan.recetas.get(h.receta_id)?.nombre ?? "" : h.texto ?? ""}`)
+    .filter((x) => x.split(": ")[1]).join(" · ");
+
+  const salida = await pedir<{ meriendas: Merienda[] }>({
+    system: `${sistemaBase}
+
+Ahora propones MERIENDAS (o algo de media tarde o de después del gimnasio) para ${NOMBRE[persona]}, que quiere ${o.label.toLowerCase()} (unas ${nec.kcal} kcal y ${nec.proteinas} g de proteína al día).
+- TRES ideas distintas, de casa y sencillas (5 minutos, sin cocinar casi): tostadas, bocadillos, yogur con algo, batido con la batidora si la tienen, pan con tomate…
+- Que sumen lo que necesita su objetivo: para ganar músculo, una merienda potente (400-600 kcal y 25-35 g de proteína); para definir, ligera y con proteína (150-250 kcal); para mantenerse, algo intermedio.
+- Sobre todo con lo que hay en casa.${p.no_le_gusta ? ` A ${NOMBRE[persona]} no le gusta tanto: ${p.no_le_gusta}.` : ""}
+- "detalle": cantidades concretas en una frase. kcal y proteínas estimadas.`,
+    usuario: `Hoy comen: ${comidas || "sin apuntar"}.
+
+En casa hay:
+${n.texto}`,
+    effort: "low",
+    maxTokens: 3000,
+    esquema: {
+      type: "object", additionalProperties: false, required: ["meriendas"],
+      properties: {
+        meriendas: {
+          type: "array",
+          items: {
+            type: "object", additionalProperties: false, required: ["nombre", "detalle", "kcal", "proteinas"],
+            properties: {
+              nombre: { type: "string" },
+              detalle: { type: "string" },
+              kcal: { type: "integer" },
+              proteinas: { type: "integer" },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const meriendas = (salida?.meriendas ?? [])
+    .filter((m) => m && String(m.nombre ?? "").trim())
+    .slice(0, 3)
+    .map((m) => ({
+      nombre: String(m.nombre).trim().slice(0, 80),
+      detalle: String(m.detalle ?? "").trim().slice(0, 240),
+      kcal: Math.max(0, Math.min(2000, Math.round(Number(m.kcal) || 0))),
+      proteinas: Math.max(0, Math.min(200, Math.round(Number(m.proteinas) || 0))),
+    }))
+    .filter((m) => !avisoAlergia({ nombre: m.nombre, ingredientes: [], pasos: [m.detalle] }));
+  if (!meriendas.length) return { ok: false, error: "La IA no ha podido pensar meriendas. Prueba otra vez." };
+  return { ok: true, meriendas };
+}
+
+/* ─── ticket de la compra ──────────────────────────────────── */
+
+async function ticket(fotoUrl: string): Promise<RespuestaCocina> {
+  const url = fotoDeLaApp(fotoUrl);
+  if (!url) return { ok: false, error: "Esa foto no es de la app." };
+  const hoy = hoyEnMadrid();
+
+  type Linea = { nombre: string; cantidad: string; precio: number; seccion: Seccion };
+  const salida = await pedir<{ es_ticket: boolean; tienda: string; fecha: string; total: number; lineas: Linea[] }>({
+    system: `Lees el ticket de la compra de un supermercado español a partir de una foto. Hoy es ${hoy}.
+- Una línea por producto comprado. "nombre": genérico y claro, como se diría en casa, sin marca y sin abreviaturas de ticket ("PECH.POLLO FIL" → "Pechuga de pollo", "LECHE S/LACT" → "Leche sin lactosa").
+- "cantidad": lo que se ha comprado, corto: el peso si lo pone ("0,532 kg" → "532 g"), las unidades si son varias ("2 ud"), el envase si se deduce ("1 l", "pack 6"). Vacío si es una unidad sin más datos.
+- "precio": el importe total de esa línea en euros (con el descuento ya restado si lo hay justo debajo).
+- "seccion": la del súper donde se compra.
+- No apuntes bolsas, cupones, totales, IVA ni formas de pago.
+- "tienda": el nombre del súper; "fecha": AAAA-MM-DD del ticket (vacío si no se lee); "total": el total pagado.
+- Si la foto no es un ticket de compra, "es_ticket" false.`,
+    usuario: [
+      { type: "image", source: { type: "url", url: url.toString() } },
+      { type: "text", text: "Lee este ticket." },
+    ],
+    effort: "low",
+    maxTokens: 8000,
+    esquema: {
+      type: "object", additionalProperties: false, required: ["es_ticket", "tienda", "fecha", "total", "lineas"],
+      properties: {
+        es_ticket: { type: "boolean" },
+        tienda: { type: "string" },
+        fecha: { type: "string", description: "AAAA-MM-DD, o vacío." },
+        total: { type: "number" },
+        lineas: {
+          type: "array",
+          items: {
+            type: "object", additionalProperties: false, required: ["nombre", "cantidad", "precio", "seccion"],
+            properties: {
+              nombre: { type: "string" },
+              cantidad: { type: "string" },
+              precio: { type: "number" },
+              seccion: { type: "string", enum: SECCIONES_ENUM },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (!salida) return { ok: false, error: "La IA no ha podido leer el ticket. Prueba otra vez." };
+  if (!salida.es_ticket) return { ok: false, error: "Eso no parece un ticket. Prueba con otra foto, que se vea entero." };
+
+  const euros = (n: unknown) => (typeof n === "number" && Number.isFinite(n) && n >= 0 && n < 10000 ? Math.round(n * 100) / 100 : null);
+  const lineas: ProductoComprado[] = (salida.lineas ?? [])
+    .filter((l) => l && String(l.nombre ?? "").trim())
+    .slice(0, 120)
+    .map((l) => {
+      const nombre = String(l.nombre).trim().slice(0, 80);
+      return {
+        nombre,
+        cantidad: String(l.cantidad ?? "").trim().slice(0, 40) || null,
+        precio: euros(l.precio),
+        seccion: SECCIONES_ENUM.includes(l.seccion) ? l.seccion : seccionDe(nombre),
+      };
+    });
+  if (!lineas.length) return { ok: false, error: "No he podido leer ningún producto. Prueba con más luz." };
+
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(salida.fecha) && salida.fecha <= hoy && salida.fecha >= sumarDias(hoy, -60) ? salida.fecha : hoy;
+  const t: Ticket = { tienda: String(salida.tienda ?? "").trim().slice(0, 60) || null, fecha, total: euros(salida.total), lineas };
+  return { ok: true, ticket: t };
+}
+
 /* ─── lo del menú de unas fechas, con sus recetas ──────────── */
 
 async function menuConRecetas(desde: string, hasta: string): Promise<{ huecos: Hueco[]; recetas: Map<string, Receta> }> {
@@ -1151,6 +1386,17 @@ export async function POST(req: NextRequest) {
       break;
     case "pasos":
       respuesta = await pasos(String(p.receta_id ?? ""));
+      break;
+    case "variante":
+      respuesta = await variante(String(p.receta_id ?? ""), String(p.idea ?? ""), quien);
+      break;
+    case "merienda":
+      respuesta = p.persona === "alejandro" || p.persona === "rut"
+        ? await merienda(p.persona)
+        : { ok: false, error: "¿Para quién es la merienda?" };
+      break;
+    case "ticket":
+      respuesta = await ticket(String(p.foto_url ?? ""));
       break;
     case "batch":
       respuesta = await batch(String(p.desde ?? ""), String(p.hasta ?? ""));

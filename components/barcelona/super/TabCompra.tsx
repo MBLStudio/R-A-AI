@@ -6,8 +6,10 @@ import { BCN } from "@/lib/barcelona/types";
 import { sumarDias, fechaCorta } from "@/lib/barcelona/trabajo";
 import {
   SECCIONES, LISTA_SECCIONES, seccionDe, getPlan, calcularCompra, anadirALista, marcarComprado, borrarDeLista, cerrarCompra,
-  type ItemLista, type ItemNevera, type Receta, type ProductoCompra, type Hueco,
+  getCompras, habituales, guardarTicket, pedirACocina, mismoProducto,
+  type ItemLista, type ItemNevera, type Receta, type ProductoCompra, type Hueco, type Compra, type Ticket, type Seccion,
 } from "@/lib/barcelona/super";
+import { subirFoto } from "@/lib/upload";
 import { Hoja, Boton, Vacio, estiloInput } from "../Shell";
 import { BotonIA, Pensando, Aviso, Etiqueta, VERDE } from "./Comun";
 import { huecosLibres, rellenarConIA } from "./Extras";
@@ -29,7 +31,24 @@ export function TabCompra({ hoy, quien, lista, recetas, nevera, onCambio }: {
   const [items, setItems] = useState<ItemLista[]>(lista);
   const [preparando, setPreparando] = useState(false);
   const [cerrando, setCerrando] = useState(false);
+  const [conTicket, setConTicket] = useState(false);
+  const [compras, setCompras] = useState<Compra[]>([]);
   const refInput = useRef<HTMLInputElement>(null);
+
+  // El historial de compras (medio año): para "suele tocar" y lo gastado este mes
+  useEffect(() => {
+    let vivo = true;
+    getCompras(sumarDias(hoy, -180)).then((c) => { if (vivo) setCompras(c); });
+    return () => { vivo = false; };
+  }, [hoy, lista]);
+
+  const sueleTocar = habituales(compras, items, nevera, hoy);
+  const gastadoMes = compras.filter((c) => c.fecha.slice(0, 7) === hoy.slice(0, 7) && c.total !== null).reduce((t, c) => t + (c.total ?? 0), 0);
+
+  const anadirHabitual = async (h: { nombre: string; cantidad: string | null; seccion: Seccion }) => {
+    await anadirALista([h], "manual", quien, items);
+    onCambio();
+  };
 
   // Copia local para que el tick responda al instante, sin esperar a la base de datos
   useEffect(() => { setItems(lista); }, [lista]);
@@ -80,9 +99,38 @@ export function TabCompra({ hoy, quien, lista, recetas, nevera, onCambio }: {
         </button>
       </form>
 
-      <div style={{ marginBottom: 16 }}>
+      <div style={{ marginBottom: 10 }}>
         <BotonIA onClick={() => setPreparando(true)}>Preparar la compra con el menú</BotonIA>
       </div>
+      <motion.button whileTap={{ scale: 0.98 }} onClick={() => setConTicket(true)}
+        style={{
+          width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", marginBottom: 16,
+          borderRadius: 14, border: `1.5px solid ${BCN.arenaOsc}`, background: "white", cursor: "pointer", textAlign: "left",
+        }}>
+        <span style={{ fontSize: 22 }}>🧾</span>
+        <span style={{ flex: 1 }}>
+          <span style={{ display: "block", fontSize: 14.5, fontWeight: 700, color: BCN.tinta }}>Pasar el ticket</span>
+          <span style={{ display: "block", fontSize: 12.5, color: BCN.humo }}>
+            {gastadoMes > 0 ? `Este mes en el súper: ${gastadoMes.toLocaleString("es-ES", { maximumFractionDigits: 2 })} €` : "Una foto y se apunta lo comprado, con cantidades"}
+          </span>
+        </span>
+        <span style={{ color: BCN.arenaOsc, fontSize: 18 }}>›</span>
+      </motion.button>
+
+      {sueleTocar.length > 0 && (
+        <div style={{ marginBottom: 16 }}>
+          <Etiqueta>🔁 Suele tocar</Etiqueta>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {sueleTocar.map((h) => (
+              <motion.button key={h.nombre} whileTap={{ scale: 0.95 }} onClick={() => anadirHabitual(h)}
+                style={{ padding: "7px 11px", borderRadius: 16, border: `1px solid ${VERDE}55`, background: `${VERDE}0C`, cursor: "pointer", textAlign: "left" }}>
+                <span style={{ fontSize: 13.5, fontWeight: 600, color: BCN.tinta }}>+ {h.nombre}</span>
+                <span style={{ fontSize: 11.5, color: BCN.humo }}> · {h.cadaDias <= 8 ? "cada semana" : `cada ${h.cadaDias} días`}</span>
+              </motion.button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {items.length === 0 ? (
         <Vacio icon="🛒" titulo="La lista está vacía"
@@ -143,7 +191,129 @@ export function TabCompra({ hoy, quien, lista, recetas, nevera, onCambio }: {
       <HojaPreparar abierta={preparando} hoy={hoy} quien={quien} recetas={recetas} nevera={nevera} lista={items}
         onCerrar={() => setPreparando(false)} onCambio={onCambio} />
       <HojaCompraHecha abierta={cerrando} comprados={enCarro} onCerrar={() => setCerrando(false)} onCambio={onCambio} />
+      <HojaTicket abierta={conTicket} quien={quien} lista={items} nevera={nevera} onCerrar={() => setConTicket(false)} onCambio={onCambio} />
     </div>
+  );
+}
+
+/* ─── El ticket por foto ───────────────────────────────────── */
+
+type LineaRevisable = Ticket["lineas"][number] & { k: number };
+
+function HojaTicket({ abierta, quien, lista, nevera, onCerrar, onCambio }: {
+  abierta: boolean; quien: string; lista: ItemLista[]; nevera: ItemNevera[]; onCerrar: () => void; onCambio: () => void;
+}) {
+  const [paso, setPaso] = useState<"foto" | "leyendo" | "revisar" | "guardando" | "hecho">("foto");
+  const [ticket, setTicket] = useState<Ticket | null>(null);
+  const [lineas, setLineas] = useState<LineaRevisable[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [tachados, setTachados] = useState(0);
+  const entrada = useRef<HTMLInputElement>(null);
+
+  const cerrar = () => {
+    if (paso === "leyendo" || paso === "guardando") return;
+    setPaso("foto");
+    setTicket(null);
+    setLineas([]);
+    setError(null);
+    onCerrar();
+  };
+
+  const leer = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    setPaso("leyendo");
+    const { url, error: fallo } = await subirFoto(file, "tickets");
+    if (!url) { setPaso("foto"); return setError(fallo ?? "No se ha podido subir la foto."); }
+    const res = await pedirACocina({ accion: "ticket", foto_url: url }, quien);
+    if (!res.ok || !res.ticket) { setPaso("foto"); return setError(res.ok ? "No se ha podido leer." : res.error); }
+    setTicket(res.ticket);
+    setLineas(res.ticket.lineas.map((l, k) => ({ ...l, k })));
+    setPaso("revisar");
+  };
+
+  const cambiar = (k: number, cambios: Partial<LineaRevisable>) =>
+    setLineas((prev) => prev.map((l) => (l.k === k ? { ...l, ...cambios } : l)));
+
+  const guardar = async () => {
+    if (!ticket) return;
+    setPaso("guardando");
+    const limpias = lineas.map((l) => ({ nombre: l.nombre, cantidad: l.cantidad, seccion: l.seccion, precio: l.precio ?? null }));
+    const enLista = lista.filter((i) => !i.comprado && limpias.some((l) => mismoProducto(l.nombre, i.nombre))).length;
+    const ok = await guardarTicket({ ...ticket, lineas: limpias }, lista, nevera);
+    if (!ok) { setPaso("revisar"); return setError("No se ha podido guardar. Prueba otra vez."); }
+    setTachados(enLista);
+    setPaso("hecho");
+    onCambio();
+  };
+
+  const suma = lineas.reduce((t, l) => t + (l.precio ?? 0), 0);
+  const eur = (n: number) => `${n.toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+
+  return (
+    <Hoja abierta={abierta} onCerrar={cerrar} titulo={paso === "revisar" ? "Esto pone el ticket" : "Pasar el ticket"}>
+      {paso === "leyendo" && <Pensando texto="Leyendo el ticket" />}
+      {paso === "guardando" && <Pensando texto="Guardando la compra" />}
+
+      {paso === "foto" && (
+        <>
+          <p style={{ fontSize: 14, color: BCN.tinta, margin: "0 0 14px", lineHeight: 1.5 }}>
+            Haz una foto al ticket entero, bien estirado y con luz. Se apunta lo que habéis comprado con sus cantidades y precios,
+            entra en la nevera y se tacha de la lista.
+          </p>
+          <input ref={entrada} type="file" accept="image/*" hidden onChange={(e) => { leer(e.target.files?.[0]); e.target.value = ""; }} />
+          {error && <div style={{ marginBottom: 10 }}><Aviso>{error}</Aviso></div>}
+          <BotonIA onClick={() => entrada.current?.click()}>📸 Hacer la foto</BotonIA>
+        </>
+      )}
+
+      {paso === "revisar" && ticket && (
+        <>
+          <p style={{ fontSize: 13, color: BCN.humo, margin: "-8px 0 12px" }}>
+            {[ticket.tienda, ticket.fecha && fechaCorta(ticket.fecha)].filter(Boolean).join(" · ")}
+            {ticket.total !== null ? ` · total ${eur(ticket.total)}` : ""}. Corrige lo que haga falta.
+          </p>
+          {error && <div style={{ marginBottom: 10 }}><Aviso>{error}</Aviso></div>}
+          <div style={{ background: "white", borderRadius: 14, border: `1px solid ${BCN.arenaOsc}`, overflow: "hidden", marginBottom: 12 }}>
+            {lineas.map((l, n) => (
+              <div key={l.k} style={{ display: "flex", gap: 6, alignItems: "center", padding: "8px 8px 8px 10px", borderBottom: n === lineas.length - 1 ? "none" : `1px solid ${BCN.arena}` }}>
+                <input value={l.nombre} onChange={(e) => cambiar(l.k, { nombre: e.target.value })} aria-label="Producto"
+                  style={{ ...estiloInput, flex: 1, minWidth: 0, padding: "7px 8px", fontSize: 14 }} />
+                <input value={l.cantidad ?? ""} onChange={(e) => cambiar(l.k, { cantidad: e.target.value || null })} placeholder="cant." aria-label="Cantidad"
+                  style={{ ...estiloInput, width: 66, padding: "7px 6px", fontSize: 12.5 }} />
+                <span style={{ fontSize: 12.5, color: BCN.humo, width: 52, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                  {l.precio !== null && l.precio !== undefined ? eur(l.precio) : ""}
+                </span>
+                <button onClick={() => setLineas((prev) => prev.filter((x) => x.k !== l.k))} aria-label="Quitar"
+                  style={{ width: 28, height: 28, flexShrink: 0, borderRadius: "50%", border: `1px solid ${BCN.arenaOsc}`, background: "white", color: BCN.humo, cursor: "pointer", fontSize: 12 }}>
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+          {suma > 0 && ticket.total !== null && Math.abs(suma - ticket.total) > 0.5 && (
+            <div style={{ marginBottom: 10 }}>
+              <Aviso color={BCN.humo}>Las líneas suman {eur(suma)} y el ticket dice {eur(ticket.total)}: puede que falte o sobre alguna.</Aviso>
+            </div>
+          )}
+          <Boton onClick={guardar} disabled={!lineas.length} color={VERDE}>Guardar la compra ({lineas.length})</Boton>
+        </>
+      )}
+
+      {paso === "hecho" && (
+        <>
+          <div style={{ background: "white", borderRadius: 14, border: `1px solid ${BCN.arenaOsc}`, padding: "14px 15px", marginBottom: 14 }}>
+            <p style={{ fontSize: 15, color: BCN.tinta, margin: 0, lineHeight: 1.55 }}>
+              ✅ <strong>{lineas.length} productos</strong> apuntados{ticket?.total !== null && ticket?.total !== undefined ? ` · ${eur(ticket.total)}` : ""}.
+            </p>
+            <p style={{ fontSize: 13, color: BCN.humo, margin: "6px 0 0", lineHeight: 1.5 }}>
+              Ya están en la nevera{tachados > 0 ? ` y se han tachado ${tachados} de la lista` : ""}. Con cada ticket, «Suele tocar» acierta más.
+            </p>
+          </div>
+          <Boton onClick={cerrar} color={VERDE}>Listo</Boton>
+        </>
+      )}
+    </Hoja>
   );
 }
 

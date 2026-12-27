@@ -7,10 +7,11 @@ import { diasDeSemana, fechaCorta, fechaLarga, lunesDe, sumarDias } from "@/lib/
 import {
   ACTIVIDAD, EQUIPOS, MOMENTOS, necesidades, parteComidaYCena, guardarPerfil, guardarEquipos, pedirACocina,
   type Actividad, type Equipo, type Hueco, type Momento, type Perfil, type ResumenSemana, type SesionBatch,
-  type Propuesta, type Receta, type CompraDelMenu,
+  type Propuesta, type Receta, type CompraDelMenu, type Objetivo, type Avisos,
+  OBJETIVOS, getAvisos, guardarAvisos, AVISOS_INICIALES,
 } from "@/lib/barcelona/super";
 import { Hoja, Campo, Boton, estiloInput } from "../Shell";
-import { BotonIA, Pensando, Aviso, Etiqueta, Portada, Nutri, VERDE } from "./Comun";
+import { BotonIA, Pensando, Aviso, Etiqueta, Portada, Nutri, Toques, VERDE } from "./Comun";
 
 /* ═══════════════════════════════════════════════════════════
    Lo que comparten varias pestañas: rellenar el menú con la IA,
@@ -178,7 +179,7 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
   const guardar = async () => {
     setPaso("guardando");
     setError(null);
-    const res = await pedirACocina({ accion: "aplicar", propuestas: dentro.map((x) => ({ fecha: x.fecha, momento: x.momento, receta_id: x.receta_id, receta: x.receta })), compra: true }, quien);
+    const res = await pedirACocina({ accion: "aplicar", propuestas: dentro.map((x) => ({ fecha: x.fecha, momento: x.momento, receta_id: x.receta_id, receta: x.receta, extras: x.extras ?? null })), compra: true }, quien);
     if (!res.ok) {
       setError(res.error);
       setPaso("revisar");
@@ -293,6 +294,7 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
                               {r?.nombre ?? "—"}
                             </p>
                             {r && <Nutri r={r} />}
+                            {!p.fuera && <Toques extras={p.extras} />}
                           </>
                         )}
                       </div>
@@ -538,8 +540,16 @@ export function HojaAjustes({ abierta, perfiles, equipos, onCerrar, onCambio }: 
   onCambio: () => void;
 }) {
   const [quien, setQuien] = useState<Perfil["persona"]>("rut");
-  const [form, setForm] = useState({ edad: "", altura: "", peso: "", actividad: "ligera" as Actividad });
+  const [form, setForm] = useState({ edad: "", altura: "", peso: "", actividad: "ligera" as Actividad, objetivo: "mantener" as Objetivo, noLeGusta: "" });
   const [misEquipos, setMisEquipos] = useState<Equipo[]>(equipos);
+  const [avisos, setAvisos] = useState<Avisos>(AVISOS_INICIALES);
+
+  useEffect(() => {
+    if (!abierta) return;
+    let vivo = true;
+    getAvisos().then((a) => { if (vivo) setAvisos(a); });
+    return () => { vivo = false; };
+  }, [abierta]);
   const [guardando, setGuardando] = useState(false);
   const [mensaje, setMensaje] = useState<string | null>(null);
 
@@ -551,6 +561,8 @@ export function HojaAjustes({ abierta, perfiles, equipos, onCerrar, onCambio }: 
       altura: p ? String(p.altura_cm) : "",
       peso: p ? String(p.peso_kg).replace(".", ",") : "",
       actividad: p?.actividad ?? "ligera",
+      objetivo: p?.objetivo ?? "mantener",
+      noLeGusta: p?.no_le_gusta ?? "",
     });
     setMensaje(null);
   }, [abierta, quien, perfiles]);
@@ -563,7 +575,10 @@ export function HojaAjustes({ abierta, perfiles, equipos, onCerrar, onCambio }: 
   const peso = Number(form.peso.replace(",", "."));
   const valido = edad >= 14 && edad <= 100 && altura >= 120 && altura <= 230 && peso >= 30 && peso <= 250;
   const perfil: Perfil | null = valido
-    ? { persona: quien, sexo: persona.sexo, edad, altura_cm: Math.round(altura), peso_kg: Math.round(peso * 10) / 10, actividad: form.actividad }
+    ? {
+        persona: quien, sexo: persona.sexo, edad, altura_cm: Math.round(altura), peso_kg: Math.round(peso * 10) / 10,
+        actividad: form.actividad, objetivo: form.objetivo, no_le_gusta: form.noLeGusta.trim() || null,
+      }
     : null;
   const dia = perfil ? necesidades(perfil) : null;
   const comidaCena = dia ? parteComidaYCena(dia) : null;
@@ -575,6 +590,12 @@ export function HojaAjustes({ abierta, perfiles, equipos, onCerrar, onCambio }: 
     setGuardando(false);
     setMensaje(ok ? `Guardado ✓ Ya calculo lo de ${persona.nombre}.` : "No se ha podido guardar.");
     if (ok) onCambio();
+  };
+
+  const alternarAviso = async (tipo: "semana" | "diario") => {
+    const nuevos = { ...avisos, [quien]: { ...avisos[quien], [tipo]: !avisos[quien][tipo] } };
+    setAvisos(nuevos);
+    if (!(await guardarAvisos(nuevos))) setAvisos(avisos);
   };
 
   const alternarEquipo = async (e: Equipo) => {
@@ -629,10 +650,35 @@ export function HojaAjustes({ abierta, perfiles, equipos, onCerrar, onCambio }: 
         </div>
       </Campo>
 
+      <Campo label="¿Qué objetivo tiene?">
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {(Object.keys(OBJETIVOS) as Objetivo[]).map((o) => {
+            const activa = form.objetivo === o;
+            return (
+              <button key={o} onClick={() => setForm({ ...form, objetivo: o })}
+                style={{
+                  display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 12, cursor: "pointer", textAlign: "left",
+                  border: `1.5px solid ${activa ? VERDE : BCN.arenaOsc}`, background: activa ? `${VERDE}12` : "white",
+                }}>
+                <span style={{ fontSize: 20 }}>{OBJETIVOS[o].icon}</span>
+                <span>
+                  <span style={{ display: "block", fontSize: 13.5, fontWeight: 700, color: activa ? VERDE : BCN.tinta }}>{OBJETIVOS[o].label}</span>
+                  <span style={{ display: "block", fontSize: 11.5, color: BCN.humo, marginTop: 1 }}>{OBJETIVOS[o].detalle}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </Campo>
+
+      <Campo label="¿Algo que no le guste tanto? (en su plato no se pone)">
+        <input value={form.noLeGusta} onChange={(e) => setForm({ ...form, noLeGusta: e.target.value })} placeholder="Ej: aguacate" style={estiloInput} />
+      </Campo>
+
       {dia && comidaCena && (
         <div style={{ background: "white", borderRadius: 14, border: `1px solid ${BCN.arenaOsc}`, padding: "12px 14px", marginBottom: 10 }}>
           <p style={{ fontSize: 13, color: BCN.tinta, margin: 0, lineHeight: 1.5 }}>
-            Para comer sano y mantenerse, {persona.nombre} necesita unas <strong>{dia.kcal.toLocaleString("es-ES")} kcal</strong> al día.
+            {form.objetivo === "ganar" ? "Para ganar músculo" : form.objetivo === "definir" ? "Para definir" : "Para comer sano y mantenerse"}, {persona.nombre} necesita unas <strong>{dia.kcal.toLocaleString("es-ES")} kcal</strong> al día.
             En comida y cena, unas <strong>{comidaCena.kcal.toLocaleString("es-ES")} kcal</strong>: {comidaCena.proteinas} g de proteína,
             {" "}{comidaCena.hidratos} g de hidratos, {comidaCena.grasas} g de grasa y {comidaCena.fibra} g de fibra.
           </p>
@@ -648,9 +694,18 @@ export function HojaAjustes({ abierta, perfiles, equipos, onCerrar, onCambio }: 
       </Boton>
 
       <div style={{ marginTop: 24 }}>
+        <Etiqueta>Avisos al móvil de {persona.nombre}</Etiqueta>
+        <div style={{ background: "white", borderRadius: 14, border: `1px solid ${BCN.arenaOsc}`, overflow: "hidden" }}>
+          <FilaAviso titulo="Domingo por la tarde" detalle="Recordatorio para planificar la semana" activo={avisos[quien].semana} onClick={() => alternarAviso("semana")} />
+          <FilaAviso titulo="Cada tarde" detalle="Qué cenáis y qué sacar del congelador" activo={avisos[quien].diario} onClick={() => alternarAviso("diario")} ultima />
+        </div>
+        <p style={{ fontSize: 11.5, color: BCN.humo, margin: "6px 0 0 3px" }}>Solo llegan si tenéis las notificaciones de la app activadas en el móvil.</p>
+      </div>
+
+      <div style={{ marginTop: 24 }}>
         <Etiqueta>Lo que hay en la cocina</Etiqueta>
         <p style={{ fontSize: 12.5, color: BCN.humo, margin: "-4px 0 10px 3px" }}>
-          La IA solo propone recetas que podéis hacer. Cuando os mudéis, marcad el horno y la freidora de aire. 🏡
+          La IA solo propone recetas que podéis hacer con lo que tenéis marcado. 🏡
         </p>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
           {(Object.keys(EQUIPOS) as Equipo[]).map((e) => {
@@ -669,6 +724,29 @@ export function HojaAjustes({ abierta, perfiles, equipos, onCerrar, onCambio }: 
         </div>
       </div>
     </Hoja>
+  );
+}
+
+function FilaAviso({ titulo, detalle, activo, onClick, ultima = false }: {
+  titulo: string; detalle: string; activo: boolean; onClick: () => void; ultima?: boolean;
+}) {
+  return (
+    <button onClick={onClick}
+      style={{
+        width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", border: "none", background: "white",
+        cursor: "pointer", textAlign: "left", borderBottom: ultima ? "none" : `1px solid ${BCN.arena}`,
+      }}>
+      <span style={{ flex: 1 }}>
+        <span style={{ display: "block", fontSize: 14, fontWeight: 600, color: BCN.tinta }}>{titulo}</span>
+        <span style={{ display: "block", fontSize: 12, color: BCN.humo }}>{detalle}</span>
+      </span>
+      <span style={{
+        width: 44, height: 26, borderRadius: 13, padding: 3, flexShrink: 0, transition: "background 0.2s",
+        background: activo ? VERDE : BCN.arenaOsc, display: "flex", justifyContent: activo ? "flex-end" : "flex-start",
+      }}>
+        <span style={{ width: 20, height: 20, borderRadius: "50%", background: "white", boxShadow: "0 1px 3px rgba(0,0,0,0.2)" }} />
+      </span>
+    </button>
   );
 }
 

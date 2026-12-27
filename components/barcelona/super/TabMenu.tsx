@@ -7,11 +7,11 @@ import {
   sumarDias, fechaCorta, fechaLarga, rangoSemana, diaCorto, numeroDia, getTurnos, textoTramos, type Turno,
 } from "@/lib/barcelona/trabajo";
 import {
-  MOMENTOS, getPlan, guardarHueco, vaciarHueco, marcarHecho, nutrientesDe, pedirACocina,
-  type Hueco, type Momento, type Receta,
+  MOMENTOS, VALORACION, getPlan, guardarHueco, vaciarHueco, marcarHecho, valorar, nutrientesDe, pedirACocina,
+  type Hueco, type Momento, type Receta, type Valoracion,
 } from "@/lib/barcelona/super";
 import { Hoja, estiloInput } from "../Shell";
-import { Portada, Nutri, BotonIA, Pensando, Aviso, VERDE } from "./Comun";
+import { Portada, Nutri, BotonIA, Pensando, Aviso, Toques, VERDE } from "./Comun";
 import { HojaPlanificar, HojaBatch, ResumenSemanal, huecosLibres, semanaDe } from "./Extras";
 
 /* ═══════════════════════════════════════════════════════════
@@ -201,7 +201,7 @@ function Plato({ momento, hueco, receta, cargando, cambiando, onTocar, onOtra }:
   /** null = este plato no se puede cambiar con 🔄 */
   onOtra: (() => void) | null;
 }) {
-  const etiqueta = momento === "comida" ? "Comida · tupper" : "Cena";
+  const etiqueta = momento === "comida" ? (receta?.etiquetas.includes("tupper") ? "Comida · tupper" : "Comida") : "Cena";
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
       <motion.button whileTap={{ scale: 0.98 }} onClick={onTocar} disabled={cambiando}
@@ -235,6 +235,7 @@ function Plato({ momento, hueco, receta, cargando, cambiando, onTocar, onOtra }:
                 {receta.fijo ? "⭐ " : ""}{receta.nombre}
               </p>
               <Nutri r={receta} />
+              <Toques extras={hueco?.extras} />
             </>
           ) : hueco?.texto ? (
             <p style={{ fontSize: 14.5, color: BCN.tinta, margin: "1px 0 0", fontStyle: "italic" }}>{hueco.texto}</p>
@@ -276,8 +277,14 @@ function HojaHueco({ hueco, actual, recetas, quien, onCerrar, onCambio, abrirRec
   const [eligiendo, setEligiendo] = useState(false);
   const [pensando, setPensando] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [valorando, setValorando] = useState(false);
+  const [valor, setValor] = useState<Valoracion | null>(null);
+  const [comoLaHacemos, setComoLaHacemos] = useState("");
 
-  useEffect(() => { setBusqueda(""); setEligiendo(false); setError(null); setPensando(false); }, [hueco?.fecha, hueco?.momento]);
+  useEffect(() => {
+    setBusqueda(""); setEligiendo(false); setError(null); setPensando(false);
+    setValorando(false); setValor(null); setComoLaHacemos("");
+  }, [hueco?.fecha, hueco?.momento]);
 
   const receta = actual?.receta_id ? recetas.find((r) => r.id === actual.receta_id) ?? null : null;
   const visibles = recetas
@@ -314,7 +321,22 @@ function HojaHueco({ hueco, actual, recetas, quien, onCerrar, onCambio, abrirRec
 
   const alternarHecho = async () => {
     if (!actual) return;
-    await marcarHecho(actual, receta, !actual.hecho);
+    const ahoraHecho = !actual.hecho;
+    await marcarHecho(actual, receta, ahoraHecho);
+    onCambio();
+    // Recién cocinado: "¿qué tal ha salido?" antes de cerrar
+    if (ahoraHecho && receta) {
+      setValor(receta.valoracion);
+      setValorando(true);
+      return;
+    }
+    onCerrar();
+  };
+
+  const guardarValoracion = async () => {
+    if (!receta || !valor) return onCerrar();
+    const ok = await valorar(receta, valor, comoLaHacemos);
+    if (!ok) return setError("No se ha podido guardar.");
     onCambio();
     onCerrar();
   };
@@ -325,9 +347,46 @@ function HojaHueco({ hueco, actual, recetas, quien, onCerrar, onCambio, abrirRec
     <Hoja abierta={hueco !== null} onCerrar={onCerrar} titulo={titulo}>
       {pensando ? (
         <Pensando texto="Eligiendo algo rico" />
+      ) : valorando && receta ? (
+        <>
+          <p style={{ fontFamily: "Georgia, serif", fontSize: 19, color: BCN.tinta, margin: "0 0 4px" }}>¿Qué tal ha salido? 😋</p>
+          <p style={{ fontSize: 13.5, color: BCN.humo, margin: "0 0 14px" }}>{receta.nombre}</p>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
+            {(["encanta", "bien", "nunca"] as Valoracion[]).map((v) => {
+              const activo = valor === v;
+              return (
+                <motion.button key={v} whileTap={{ scale: 0.95 }} onClick={() => setValor(v)}
+                  style={{
+                    padding: "12px 6px", borderRadius: 14, cursor: "pointer",
+                    border: `1.5px solid ${activo ? VALORACION[v].color : BCN.arenaOsc}`, background: activo ? `${VALORACION[v].color}14` : "white",
+                  }}>
+                  <span style={{ display: "block", fontSize: 24 }}>{v === "nunca" ? "👎" : VALORACION[v].icon}</span>
+                  <span style={{ display: "block", fontSize: 12.5, fontWeight: activo ? 700 : 500, color: activo ? VALORACION[v].color : BCN.tinta, marginTop: 3 }}>
+                    {v === "nunca" ? "No repetir" : VALORACION[v].label}
+                  </span>
+                </motion.button>
+              );
+            })}
+          </div>
+          <textarea value={comoLaHacemos} onChange={(e) => setComoLaHacemos(e.target.value)} rows={3}
+            placeholder="¿Algo de cómo la habéis hecho o qué cambiaríais? (opcional) Ej: con más ajo, sin pimiento, mejor en la freidora…"
+            style={{ ...estiloInput, resize: "vertical", marginBottom: 6, fontFamily: "inherit" }} />
+          <p style={{ fontSize: 11.5, color: BCN.humo, margin: "0 0 12px 3px" }}>La IA lo tendrá en cuenta la próxima vez.</p>
+          {error && <div style={{ marginBottom: 10 }}><Aviso>{error}</Aviso></div>}
+          <div style={{ display: "flex", gap: 8 }}>
+            <BotonPeque onClick={onCerrar}>Ahora no</BotonPeque>
+            <motion.button whileTap={{ scale: 0.97 }} onClick={guardarValoracion} disabled={!valor}
+              style={{
+                flex: 1, padding: "11px", borderRadius: 12, border: "none", cursor: valor ? "pointer" : "default",
+                background: valor ? VERDE : BCN.arenaOsc, color: "white", fontSize: 14, fontWeight: 700,
+              }}>
+              Guardar
+            </motion.button>
+          </div>
+        </>
       ) : (
         <>
-          {hueco?.momento === "comida" && (
+          {hueco?.momento === "comida" && receta?.etiquetas.includes("tupper") && (
             <p style={{ fontSize: 12.5, color: BCN.humo, margin: "-10px 0 12px" }}>
               Se cocina la noche del {fechaCorta(sumarDias(hueco.fecha, -1))} y va en tupper.
             </p>

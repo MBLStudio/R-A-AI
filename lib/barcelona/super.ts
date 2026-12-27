@@ -56,6 +56,10 @@ export interface Receta {
   /** Día de la semana preferido para un fijo (1 = lunes … 7 = domingo). */
   dia_fijo: number | null;
   creada_por: string | null;
+  /** Cómo la hacéis vosotros: lo que contáis al valorarla. La IA lo tiene en cuenta. */
+  como_la_hacemos: string | null;
+  /** Si es una versión de otra receta ("Dame otra versión"), cuál. */
+  variante_de: string | null;
   created_at: string;
 }
 
@@ -65,7 +69,12 @@ export type RecetaNueva = Pick<
   "nombre" | "descripcion" | "raciones" | "tiempo_min" | "dificultad" | "kcal_racion" |
   "proteinas_racion" | "hidratos_racion" | "grasas_racion" | "fibra_racion" |
   "ingredientes" | "pasos" | "etiquetas"
-> & Partial<Pick<Receta, "origen" | "enlace" | "foto_url" | "nota" | "valoracion">>;
+> & Partial<Pick<Receta, "origen" | "enlace" | "foto_url" | "nota" | "valoracion" | "variante_de">>;
+
+export type Persona = "alejandro" | "rut";
+
+/** El toque de cada uno en un plato compartido: "+ aguacate", "más ensalada y menos pasta"… */
+export type Extras = Partial<Record<Persona, string>>;
 
 /** Un plato que propone la IA para un hueco: uno vuestro (receta_id) o uno nuevo (receta). */
 export interface Propuesta {
@@ -73,6 +82,7 @@ export interface Propuesta {
   momento: Momento;
   receta_id: string | null;
   receta: RecetaNueva | null;
+  extras?: Extras | null;
 }
 
 export const DIAS_SEMANA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
@@ -85,6 +95,7 @@ export interface Hueco {
   texto: string | null;
   raciones: number;
   hecho: boolean;
+  extras?: Extras | null;
 }
 
 export interface ItemLista {
@@ -384,7 +395,7 @@ export async function guardarHueco(
   const { error } = await supabase
     .from("super_plan")
     .upsert(
-      { fecha, momento, receta_id: datos.receta_id, texto: datos.texto?.trim() || null, raciones: datos.raciones ?? 2, hecho: false },
+      { fecha, momento, receta_id: datos.receta_id, texto: datos.texto?.trim() || null, raciones: datos.raciones ?? 2, hecho: false, extras: null },
       { onConflict: "fecha,momento" },
     );
   return !error;
@@ -406,6 +417,18 @@ export async function marcarHecho(h: Hueco, receta: Receta | null, hecho: boolea
     });
   }
   return true;
+}
+
+/**
+ * "¿Qué tal ha salido?" al marcar un plato como hecho: la valoración y,
+ * si lo contáis, cómo lo habéis hecho (se suma a lo que ya había).
+ */
+export async function valorar(receta: Receta, valoracion: Valoracion, comoLaHacemos: string): Promise<boolean> {
+  const nota = comoLaHacemos.trim();
+  const como = nota
+    ? [receta.como_la_hacemos?.trim(), nota].filter(Boolean).join("\n").slice(-1500)
+    : receta.como_la_hacemos;
+  return actualizarReceta(receta.id, { valoracion, como_la_hacemos: como });
 }
 
 /* ─── Lista de la compra ───────────────────────────────────── */
@@ -478,6 +501,145 @@ export async function cerrarCompra(comprados: ItemLista[], aNevera: boolean): Pr
   });
   if (error) return false;
   return borrarDeLista(comprados.map((i) => i.id));
+}
+
+/* ─── Historial de compras, tickets y lo que suele tocar ───── */
+
+export interface ProductoComprado {
+  nombre: string;
+  cantidad: string | null;
+  seccion: Seccion;
+  /** Lo que ha costado esa línea del ticket, si se sabe. */
+  precio?: number | null;
+}
+
+export interface Compra {
+  id: string;
+  fecha: string;
+  productos: ProductoComprado[];
+  tienda: string | null;
+  total: number | null;
+}
+
+/** Lo que la IA lee en la foto de un ticket. */
+export interface Ticket {
+  tienda: string | null;
+  fecha: string | null;
+  total: number | null;
+  lineas: ProductoComprado[];
+}
+
+export async function getCompras(desde: string): Promise<Compra[]> {
+  const { data } = await supabase
+    .from("super_compras").select("*")
+    .gte("fecha", desde).order("fecha").limit(500);
+  return ((data ?? []) as Compra[]).map((c) => ({
+    ...c, productos: Array.isArray(c.productos) ? c.productos : [], total: c.total === null ? null : Number(c.total),
+  }));
+}
+
+/**
+ * Guarda un ticket revisado: queda en el historial, lo comprado entra en
+ * casa (poniendo al día lo que ya estaba) y sale de la lista lo que se
+ * ha comprado.
+ */
+export async function guardarTicket(t: Ticket, lista: ItemLista[], nevera: ItemNevera[]): Promise<boolean> {
+  const lineas = t.lineas.filter((l) => l.nombre.trim());
+  if (!lineas.length) return false;
+  const { error } = await supabase.from("super_compras").insert({
+    fecha: t.fecha || new Date().toISOString().slice(0, 10),
+    productos: lineas.map((l) => ({ nombre: l.nombre.trim(), cantidad: l.cantidad?.trim() || null, seccion: l.seccion, precio: l.precio ?? null })),
+    tienda: t.tienda?.trim() || null,
+    total: t.total ?? null,
+  });
+  if (error) return false;
+  const aCasa: ProductoInventario[] = lineas
+    .filter((l) => l.seccion !== "drogueria")
+    .map((l) => ({ nombre: l.nombre.trim(), cantidad: l.cantidad?.trim() || null, seccion: l.seccion, ubicacion: ubicacionDe(l.seccion), caduca: null, caduca_estimada: false }));
+  if (!(await fusionarNevera(aCasa, nevera))) return false;
+  const comprados = lista.filter((i) => !i.comprado && lineas.some((l) => mismoProducto(l.nombre, i.nombre)));
+  return borrarDeLista(comprados.map((i) => i.id));
+}
+
+export interface Habitual {
+  nombre: string;
+  seccion: Seccion;
+  /** Cada cuántos días lo soléis comprar. */
+  cadaDias: number;
+  /** Cuánto soléis comprar cada vez (lo último que pone el ticket). */
+  cantidad: string | null;
+  ultima: string;
+}
+
+/**
+ * Lo que suele tocar: productos comprados al menos 3 veces, a los que ya
+ * les toca por su ritmo (o les toca en los próximos 2 días), que no están
+ * en la lista ni en casa.
+ */
+export function habituales(compras: Compra[], lista: ItemLista[], nevera: ItemNevera[], hoy: string): Habitual[] {
+  const dia = (f: string) => Date.UTC(Number(f.slice(0, 4)), Number(f.slice(5, 7)) - 1, Number(f.slice(8, 10))) / 86400000;
+  const porProducto = new Map<string, { nombre: string; seccion: Seccion; fechas: Set<string>; cantidad: string | null }>();
+  for (const c of compras) {
+    for (const p of c.productos) {
+      if (!p?.nombre) continue;
+      const k = clave(p.nombre);
+      const previo = porProducto.get(k);
+      if (previo) {
+        previo.fechas.add(c.fecha);
+        previo.cantidad = p.cantidad ?? previo.cantidad;
+      } else {
+        porProducto.set(k, { nombre: p.nombre, seccion: p.seccion ?? seccionDe(p.nombre), fechas: new Set([c.fecha]), cantidad: p.cantidad ?? null });
+      }
+    }
+  }
+  const pendientes = lista.filter((i) => !i.comprado);
+  const salida: Habitual[] = [];
+  for (const p of porProducto.values()) {
+    const fechas = [...p.fechas].sort();
+    if (fechas.length < 3) continue;
+    const huecos = fechas.slice(1).map((f, i) => dia(f) - dia(fechas[i]));
+    const cadaDias = Math.max(1, Math.round(huecos.reduce((a, b) => a + b, 0) / huecos.length));
+    const ultima = fechas[fechas.length - 1];
+    if (dia(ultima) + cadaDias > dia(hoy) + 2) continue;
+    if (pendientes.some((i) => mismoProducto(i.nombre, p.nombre))) continue;
+    if (nevera.some((i) => mismoProducto(i.nombre, p.nombre))) continue;
+    salida.push({ nombre: p.nombre.charAt(0).toUpperCase() + p.nombre.slice(1), seccion: p.seccion, cadaDias, cantidad: p.cantidad, ultima });
+  }
+  return salida.sort((a, b) => a.cadaDias - b.cadaDias).slice(0, 12);
+}
+
+/* ─── Avisos al móvil (cada uno los suyos) ─────────────────── */
+
+export interface AvisosPersona {
+  /** Domingo por la tarde: planificar la semana. */
+  semana: boolean;
+  /** Cada tarde: qué cenáis y qué sacar del congelador. */
+  diario: boolean;
+}
+
+export type Avisos = Record<Persona, AvisosPersona>;
+
+export const AVISOS_INICIALES: Avisos = {
+  alejandro: { semana: true, diario: true },
+  rut: { semana: true, diario: true },
+};
+
+export function leerAvisos(valor: unknown): Avisos {
+  const v = (valor && typeof valor === "object" ? valor : {}) as Partial<Record<Persona, Partial<AvisosPersona>>>;
+  const de = (p: Persona) => ({ semana: v[p]?.semana ?? true, diario: v[p]?.diario ?? true });
+  return { alejandro: de("alejandro"), rut: de("rut") };
+}
+
+export async function getAvisos(): Promise<Avisos> {
+  const { data } = await supabase.from("super_ajustes").select("valor").eq("clave", "avisos").maybeSingle();
+  return leerAvisos((data as { valor?: unknown } | null)?.valor);
+}
+
+export async function guardarAvisos(avisos: Avisos): Promise<boolean> {
+  const { error } = await supabase
+    .from("super_ajustes")
+    .upsert({ clave: "avisos", valor: avisos, updated_at: new Date().toISOString() }, { onConflict: "clave" });
+  return !error;
 }
 
 /* ─── Nevera ───────────────────────────────────────────────── */
@@ -596,14 +758,30 @@ export async function guardarEquipos(equipos: Equipo[]): Promise<boolean> {
 
 export type Actividad = "sedentaria" | "ligera" | "moderada" | "alta";
 
+export type Objetivo = "ganar" | "mantener" | "definir";
+
 export interface Perfil {
-  persona: "alejandro" | "rut";
+  persona: Persona;
   sexo: "h" | "m";
   edad: number;
   altura_cm: number;
   peso_kg: number;
   actividad: Actividad;
+  objetivo: Objetivo;
+  /** Lo que no le gusta tanto y no hace falta ponerle (en su plato). */
+  no_le_gusta: string | null;
 }
+
+/**
+ * Lo que cambia cada objetivo: kcal sobre lo de mantenerse y gramos de
+ * proteína por kilo. Para ganar músculo, algo más de todo; para definir,
+ * algo menos de energía y más proteína para no perder músculo.
+ */
+export const OBJETIVOS: Record<Objetivo, { label: string; icon: string; detalle: string; kcal: number; proteinaKg: number }> = {
+  ganar:    { label: "Ganar músculo", icon: "💪", detalle: "Comer algo más, con más proteína",      kcal: 1.12, proteinaKg: 1.8 },
+  mantener: { label: "Mantenerme",    icon: "⚖️", detalle: "Comer sano, sin subir ni bajar",        kcal: 1,    proteinaKg: 1.4 },
+  definir:  { label: "Definir",       icon: "🔥", detalle: "Algo menos de energía, más proteína",   kcal: 0.85, proteinaKg: 2 },
+};
 
 export const ACTIVIDAD: Record<Actividad, { label: string; detalle: string; factor: number }> = {
   sedentaria: { label: "Poca",     detalle: "Trabajo sentado y casi sin deporte",     factor: 1.2 },
@@ -624,13 +802,14 @@ export interface Nutrientes {
 export const PARTE_COMIDA_Y_CENA = 0.65;
 
 /**
- * Lo que necesita al día para mantenerse comiendo sano: Mifflin-St Jeor
- * por la actividad, proteína a 1,4 g/kg, grasa al 30 % y el resto hidratos.
+ * Lo que necesita al día: Mifflin-St Jeor por la actividad, ajustado a su
+ * objetivo (ver OBJETIVOS), grasa al 30 % y el resto hidratos.
  */
 export function necesidades(p: Perfil): Nutrientes {
   const basal = 10 * p.peso_kg + 6.25 * p.altura_cm - 5 * p.edad + (p.sexo === "h" ? 5 : -161);
-  const kcal = Math.round((basal * ACTIVIDAD[p.actividad].factor) / 10) * 10;
-  const proteinas = Math.round(1.4 * p.peso_kg);
+  const o = OBJETIVOS[p.objetivo] ?? OBJETIVOS.mantener;
+  const kcal = Math.round((basal * ACTIVIDAD[p.actividad].factor * o.kcal) / 10) * 10;
+  const proteinas = Math.round(o.proteinaKg * p.peso_kg);
   const grasas = Math.round((kcal * 0.3) / 9);
   const hidratos = Math.max(0, Math.round((kcal - proteinas * 4 - grasas * 9) / 4));
   return { kcal, proteinas, hidratos, grasas, fibra: p.sexo === "h" ? 30 : 25 };
@@ -644,8 +823,29 @@ export function parteComidaYCena(n: Nutrientes): Nutrientes {
   };
 }
 
-/** Lo que come una persona en esos huecos: una ración de cada plato. */
-export function nutrientesDe(huecos: Hueco[], recetas: Receta[]): Nutrientes & { platos: number; sinDatos: number } {
+/**
+ * Cómo se reparte la olla: cada plato es para 2 raciones y cada uno se
+ * sirve según lo que necesita. Devuelve las raciones de cada uno (suman 2).
+ * Sin los dos perfiles, mitad y mitad.
+ */
+export function reparto(perfiles: Perfil[]): Record<Persona, number> {
+  const a = perfiles.find((p) => p.persona === "alejandro");
+  const r = perfiles.find((p) => p.persona === "rut");
+  if (!a || !r) return { alejandro: 1, rut: 1 };
+  const ka = necesidades(a).kcal;
+  const kr = necesidades(r).kcal;
+  const ale = Math.round(((2 * ka) / (ka + kr)) * 10) / 10;
+  return { alejandro: ale, rut: Math.round((2 - ale) * 10) / 10 };
+}
+
+/** "60 %" de la olla para cada uno, para enseñarlo sin hablar de raciones. */
+export function partesDeLaOlla(perfiles: Perfil[]): Record<Persona, number> {
+  const r = reparto(perfiles);
+  return { alejandro: Math.round(r.alejandro * 50), rut: Math.round(r.rut * 50) };
+}
+
+/** Lo que come una persona en esos huecos: `racion` raciones de cada plato (1 = la mitad de la olla). */
+export function nutrientesDe(huecos: Hueco[], recetas: Receta[], racion = 1): Nutrientes & { platos: number; sinDatos: number } {
   const porId = new Map(recetas.map((r) => [r.id, r]));
   const total = { kcal: 0, proteinas: 0, hidratos: 0, grasas: 0, fibra: 0, platos: 0, sinDatos: 0 };
   for (const h of huecos) {
@@ -653,18 +853,21 @@ export function nutrientesDe(huecos: Hueco[], recetas: Receta[]): Nutrientes & {
     if (!r) continue;
     total.platos++;
     if (r.kcal_racion === null) { total.sinDatos++; continue; }
-    total.kcal += r.kcal_racion ?? 0;
-    total.proteinas += r.proteinas_racion ?? 0;
-    total.hidratos += r.hidratos_racion ?? 0;
-    total.grasas += r.grasas_racion ?? 0;
-    total.fibra += r.fibra_racion ?? 0;
+    total.kcal += (r.kcal_racion ?? 0) * racion;
+    total.proteinas += (r.proteinas_racion ?? 0) * racion;
+    total.hidratos += (r.hidratos_racion ?? 0) * racion;
+    total.grasas += (r.grasas_racion ?? 0) * racion;
+    total.fibra += (r.fibra_racion ?? 0) * racion;
   }
+  for (const k of ["kcal", "proteinas", "hidratos", "grasas", "fibra"] as const) total[k] = Math.round(total[k]);
   return total;
 }
 
 export async function getPerfiles(): Promise<Perfil[]> {
   const { data } = await supabase.from("super_perfiles").select("*");
-  return ((data ?? []) as Perfil[]).map((p) => ({ ...p, peso_kg: Number(p.peso_kg) }));
+  return ((data ?? []) as Perfil[]).map((p) => ({
+    ...p, peso_kg: Number(p.peso_kg), objetivo: p.objetivo ?? "mantener", no_le_gusta: p.no_le_gusta ?? null,
+  }));
 }
 
 export async function guardarPerfil(p: Perfil): Promise<boolean> {
@@ -693,6 +896,14 @@ export interface ResumenSemana {
   consejo: string;
 }
 
+/** Una idea de merienda según el objetivo de cada uno. */
+export interface Merienda {
+  nombre: string;
+  detalle: string;
+  kcal: number;
+  proteinas: number;
+}
+
 export interface CompraDelMenu {
   /** Lo que hay que comprar para esos días (esté o no ya en la lista). */
   faltan: string[];
@@ -712,6 +923,9 @@ export type PeticionCocina =
   | { accion: "receta"; texto: string }
   | { accion: "importar"; texto: string }
   | { accion: "pasos"; receta_id: string }
+  | { accion: "variante"; receta_id: string; idea?: string }
+  | { accion: "merienda"; persona: Persona }
+  | { accion: "ticket"; foto_url: string }
   | { accion: "batch"; desde: string; hasta: string }
   | { accion: "resumen"; lunes: string };
 
@@ -724,6 +938,9 @@ export type RespuestaCocina =
       sinUsar?: string[];
       /** La compra que ha dejado preparada al guardar el menú. */
       compra?: CompraDelMenu;
+      /** Lo que pone el ticket, para revisarlo antes de guardar. */
+      ticket?: Ticket;
+      meriendas?: Merienda[];
     }
   | { ok: false; error: string };
 

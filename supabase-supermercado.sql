@@ -180,3 +180,31 @@ UPDATE super_nevera SET ubicacion = 'despensa'   WHERE ubicacion = 'nevera' AND 
 -- La airfryer entra en los aparatos de la cocina
 UPDATE super_ajustes SET valor = valor || '["airfryer"]'::jsonb, updated_at = NOW()
 WHERE clave = 'equipos' AND NOT valor ? 'airfryer';
+
+-- ─────────────────────────────────────────────────────────────
+-- Añadido el 27/12/2026: aprender, variantes, objetivos y tickets.
+-- Se puede pegar entero las veces que haga falta: no repite nada.
+-- ─────────────────────────────────────────────────────────────
+
+-- Cómo la hacéis vosotros (lo que contáis al valorar un plato)
+ALTER TABLE super_recetas ADD COLUMN IF NOT EXISTS como_la_hacemos TEXT;
+-- "Dame otra versión": de qué receta sale
+ALTER TABLE super_recetas ADD COLUMN IF NOT EXISTS variante_de UUID REFERENCES super_recetas(id) ON DELETE SET NULL;
+
+-- El objetivo de cada uno y lo que no le gusta
+ALTER TABLE super_perfiles ADD COLUMN IF NOT EXISTS objetivo TEXT NOT NULL DEFAULT 'mantener';
+ALTER TABLE super_perfiles ADD COLUMN IF NOT EXISTS no_le_gusta TEXT;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'super_perfiles_objetivo_check') THEN
+    ALTER TABLE super_perfiles ADD CONSTRAINT super_perfiles_objetivo_check
+      CHECK (objetivo IN ('ganar', 'mantener', 'definir'));
+  END IF;
+END $$;
+
+-- El toque de cada uno en cada plato del menú: {"alejandro":"+ aguacate","rut":"más ensalada"}
+ALTER TABLE super_plan ADD COLUMN IF NOT EXISTS extras JSONB;
+
+-- Tickets: dónde, cuánto y de cuándo
+ALTER TABLE super_compras ADD COLUMN IF NOT EXISTS tienda TEXT;
+ALTER TABLE super_compras ADD COLUMN IF NOT EXISTS total NUMERIC(8,2);

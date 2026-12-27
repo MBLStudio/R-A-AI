@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { BCN } from "@/lib/barcelona/types";
-import { VALORACION, type Receta, type RecetaNueva, type Valoracion, type Nutrientes } from "@/lib/barcelona/super";
+import { VALORACION, type Receta, type RecetaNueva, type Valoracion, type Nutrientes, type Extras } from "@/lib/barcelona/super";
 
 /* ═══════════════════════════════════════════════════════════
    Piezas pequeñas del Supermercado: la portada de cada plato,
@@ -239,5 +239,23 @@ export function Aviso({ children, color = BCN.teja }: { children: React.ReactNod
     <div style={{ padding: "10px 12px", borderRadius: 12, background: `${color}12`, border: `1px solid ${color}40`, fontSize: 13, color: BCN.tinta, lineHeight: 1.45 }}>
       {children}
     </div>
+  );
+}
+
+/** El toque de cada uno en un plato compartido: "Alejandro + aguacate · Rut más ensalada". */
+export function Toques({ extras, claro = false }: { extras?: Extras | null; claro?: boolean }) {
+  const partes = (["alejandro", "rut"] as const)
+    .filter((p) => extras?.[p])
+    .map((p) => ({ quien: p === "rut" ? "Rut" : "Alejandro", texto: extras![p]!, color: p === "rut" ? BCN.teja : BCN.mar }));
+  if (!partes.length) return null;
+  return (
+    <span style={{ display: "block", fontSize: 11.5, lineHeight: 1.4, marginTop: 2, color: claro ? "rgba(255,255,255,0.88)" : BCN.humo }}>
+      {partes.map((p, i) => (
+        <span key={p.quien}>
+          {i > 0 && " · "}
+          <strong style={{ color: claro ? "white" : p.color, fontWeight: 700 }}>{p.quien}</strong> {p.texto}
+        </span>
+      ))}
+    </span>
   );
 }

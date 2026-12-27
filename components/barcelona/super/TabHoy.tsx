@@ -5,10 +5,10 @@ import { motion } from "framer-motion";
 import { BCN } from "@/lib/barcelona/types";
 import { sumarDias, fechaLarga, horaMadrid } from "@/lib/barcelona/trabajo";
 import {
-  getPlan, nutrientesDe, necesidades, parteComidaYCena,
-  type Hueco, type Receta, type Perfil, type ItemLista, type ItemNevera,
+  getPlan, nutrientesDe, necesidades, parteComidaYCena, reparto, partesDeLaOlla, pedirACocina, OBJETIVOS,
+  type Hueco, type Receta, type Perfil, type ItemLista, type ItemNevera, type Merienda, type Persona,
 } from "@/lib/barcelona/super";
-import { Portada, Barrita, Etiqueta, VERDE } from "./Comun";
+import { Portada, Barrita, Etiqueta, Toques, BotonIA, Pensando, Aviso, VERDE } from "./Comun";
 import { HojaBatch, ResumenSemanal, semanaDe } from "./Extras";
 
 /* ═══════════════════════════════════════════════════════════
@@ -73,7 +73,11 @@ export function TabHoy({ hoy, quien, recetas, perfiles, lista, nevera, version, 
   const tupper = hueco(manana, "comida");
   const comidaHoy = hueco(hoy, "comida");
   const minutos = (recetaDe(cenaHoy)?.tiempo_min ?? 0) + (recetaDe(tupper)?.tiempo_min ?? 0);
-  const nutriHoy = nutrientesDe([comidaHoy, cenaHoy].filter((h): h is Hueco => !!h), recetas);
+  const huecosHoy = [comidaHoy, cenaHoy].filter((h): h is Hueco => !!h);
+  const nutriHoy = nutrientesDe(huecosHoy, recetas);
+  const raciones = reparto(perfiles);
+  const partes = partesDeLaOlla(perfiles);
+  const ambos = perfiles.length === 2;
 
   const pendientes = lista.filter((i) => !i.comprado).length;
   const caducan = nevera.filter((i) => i.caduca && i.caduca <= sumarDias(hoy, 2)).length;
@@ -105,8 +109,13 @@ export function TabHoy({ hoy, quien, recetas, perfiles, lista, nevera, version, 
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
             <PlatoNoche titulo="Cena de hoy" hueco={cenaHoy} receta={recetaDe(cenaHoy)} onAbrir={abrirReceta} onElegir={() => irA("menu")} />
-            <PlatoNoche titulo="Tupper de mañana" hueco={tupper} receta={recetaDe(tupper)} onAbrir={abrirReceta} onElegir={() => irA("menu")} />
+            <PlatoNoche titulo={recetaDe(tupper)?.etiquetas.includes("tupper") ? "Tupper de mañana" : "Comida de mañana"} hueco={tupper} receta={recetaDe(tupper)} onAbrir={abrirReceta} onElegir={() => irA("menu")} />
           </div>
+        )}
+        {ambos && partes.alejandro !== partes.rut && (
+          <p style={{ fontSize: 12.5, margin: "10px 2px 0", opacity: 0.9 }}>
+            🍲 De cada plato: Alejandro el {partes.alejandro} % · Rut el {partes.rut} %
+          </p>
         )}
       </motion.div>
 
@@ -130,15 +139,18 @@ export function TabHoy({ hoy, quien, recetas, perfiles, lista, nevera, version, 
           <div style={{ display: "grid", gridTemplateColumns: perfiles.length > 1 ? "1fr 1fr" : "1fr", gap: 8 }}>
             {[...perfiles].sort((a, b) => (a.persona === quien ? -1 : b.persona === quien ? 1 : 0)).map((p) => {
               const meta = parteComidaYCena(necesidades(p));
+              const suyo = nutrientesDe(huecosHoy, recetas, raciones[p.persona]);
               return (
                 <div key={p.persona} style={{ background: "white", borderRadius: 16, border: `1px solid ${BCN.arenaOsc}`, padding: "12px 12px 13px" }}>
-                  <p style={{ fontSize: 13.5, fontWeight: 700, color: BCN.tinta, margin: "0 0 10px" }}>{p.persona === "rut" ? "Rut" : "Alejandro"}</p>
+                  <p style={{ fontSize: 13.5, fontWeight: 700, color: BCN.tinta, margin: "0 0 10px" }}>
+                    {p.persona === "rut" ? "Rut" : "Alejandro"} <span style={{ fontWeight: 400 }}>{(OBJETIVOS[p.objetivo] ?? OBJETIVOS.mantener).icon}</span>
+                  </p>
                   <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-                    <Barrita label="Energía" valor={nutriHoy.kcal} objetivo={meta.kcal} unidad="kcal" color={BCN.teja} />
-                    <Barrita label="Proteína" valor={nutriHoy.proteinas} objetivo={meta.proteinas} unidad="g" color={BCN.mar} />
-                    <Barrita label="Hidratos" valor={nutriHoy.hidratos} objetivo={meta.hidratos} unidad="g" color={BCN.sol} />
-                    <Barrita label="Grasas" valor={nutriHoy.grasas} objetivo={meta.grasas} unidad="g" color={BCN.tejaOsc} />
-                    <Barrita label="Fibra" valor={nutriHoy.fibra} objetivo={meta.fibra} unidad="g" color={VERDE} />
+                    <Barrita label="Energía" valor={suyo.kcal} objetivo={meta.kcal} unidad="kcal" color={BCN.teja} />
+                    <Barrita label="Proteína" valor={suyo.proteinas} objetivo={meta.proteinas} unidad="g" color={BCN.mar} />
+                    <Barrita label="Hidratos" valor={suyo.hidratos} objetivo={meta.hidratos} unidad="g" color={BCN.sol} />
+                    <Barrita label="Grasas" valor={suyo.grasas} objetivo={meta.grasas} unidad="g" color={BCN.tejaOsc} />
+                    <Barrita label="Fibra" valor={suyo.fibra} objetivo={meta.fibra} unidad="g" color={VERDE} />
                   </div>
                 </div>
               );
@@ -151,6 +163,8 @@ export function TabHoy({ hoy, quien, recetas, perfiles, lista, nevera, version, 
           </button>
         )}
       </motion.div>
+
+      {perfiles.some((p) => p.persona === quien) && <IdeaMerienda persona={quien as Persona} nombre={nombre} />}
 
       {/* Atajos */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 16 }}>
@@ -200,6 +214,7 @@ function PlatoNoche({ titulo, hueco, receta, onAbrir, onElegir }: {
             {receta.pasos.length === 0 ? " · ver cómo se hace ›" : " ›"}
           </p>
         )}
+        {receta && <Toques extras={hueco?.extras} claro />}
       </div>
     </motion.button>
   );
@@ -219,5 +234,53 @@ function Atajo({ icono, titulo, detalle, onClick, destacado = false }: {
       <p style={{ fontSize: 14.5, fontWeight: 700, color: BCN.tinta, margin: "6px 0 0" }}>{titulo}</p>
       <p style={{ fontSize: 12, color: BCN.humo, margin: "1px 0 0" }}>{detalle}</p>
     </motion.button>
+  );
+}
+
+/* ─── Merienda según el objetivo ───────────────────────────── */
+
+function IdeaMerienda({ persona, nombre }: { persona: Persona; nombre: string }) {
+  const [ideas, setIdeas] = useState<Merienda[] | null>(null);
+  const [pensando, setPensando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pedir = async () => {
+    setPensando(true);
+    setError(null);
+    const res = await pedirACocina({ accion: "merienda", persona }, persona);
+    setPensando(false);
+    if (!res.ok || !res.meriendas?.length) return setError(res.ok ? "No ha salido nada. Prueba otra vez." : res.error);
+    setIdeas(res.meriendas);
+  };
+
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <Etiqueta>Merienda de {nombre}</Etiqueta>
+      {pensando ? (
+        <div style={{ background: "white", borderRadius: 16, border: `1px solid ${BCN.arenaOsc}`, padding: "4px 12px" }}>
+          <Pensando texto="Pensando con lo que hay en casa" />
+        </div>
+      ) : ideas ? (
+        <div style={{ background: "white", borderRadius: 16, border: `1px solid ${BCN.arenaOsc}`, overflow: "hidden" }}>
+          {ideas.map((m, i) => (
+            <div key={i} style={{ padding: "11px 14px", borderBottom: `1px solid ${BCN.arena}` }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                <p style={{ fontSize: 14.5, fontWeight: 700, color: BCN.tinta, margin: 0 }}>{m.nombre}</p>
+                <span style={{ fontSize: 11.5, color: BCN.humo, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{m.kcal} kcal · {m.proteinas} g prot</span>
+              </div>
+              <p style={{ fontSize: 13, color: BCN.humo, margin: "3px 0 0", lineHeight: 1.45 }}>{m.detalle}</p>
+            </div>
+          ))}
+          <button onClick={pedir} style={{ width: "100%", padding: 11, border: "none", background: "white", color: VERDE, fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}>
+            🔄 Otras ideas
+          </button>
+        </div>
+      ) : (
+        <>
+          {error && <div style={{ marginBottom: 8 }}><Aviso>{error}</Aviso></div>}
+          <BotonIA onClick={pedir}>Ideas de merienda para tu objetivo</BotonIA>
+        </>
+      )}
+    </div>
   );
 }

@@ -15,6 +15,18 @@
     {
       "path": "/api/push/horario",
       "schedule": "0 21 * * *"
+    },
+    {
+      "path": "/api/push/super",
+      "schedule": "30 15 * * *"
+    },
+    {
+      "path": "/api/push/super",
+      "schedule": "30 16 * * *"
+    },
+    {
+      "path": "/api/push/super",
+      "schedule": "30 17 * * *"
     }
   ]
 }
