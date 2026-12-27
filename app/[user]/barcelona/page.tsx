@@ -45,7 +45,6 @@ const SECCIONES: { titulo: string; filas: Fila[] }[] = [
     filas: [
       { id: "historia",  titulo: "Nuestra historia", sub: "Lo que ya habéis vivido",          icon: "📖", color: BCN.teja },
       { id: "mapa",      titulo: "Mapa",             sub: "Vuestra Barcelona sobre el plano", icon: "🗺️", color: BCN.marClaro },
-      { id: "contactos", titulo: "Contactos",        sub: "Gente que os ha ayudado",          icon: "📇", color: BCN.humo },
     ],
   },
 ];
@@ -58,7 +57,6 @@ export default function BarcelonaPage() {
 
   const [etapa, setEtapa] = useState<Etapa | null>(null);
   const [momentos, setMomentos] = useState<Momento[]>([]);
-  const [cargando, setCargando] = useState(true);
   const [sinEtapa, setSinEtapa] = useState(false);
   const [eligiendoFoto, setEligiendoFoto] = useState(false);
   // Cambia cuando se toca la foto de cabecera, para que se vuelva a leer
@@ -70,11 +68,10 @@ export default function BarcelonaPage() {
 
   const cargar = useCallback(async () => {
     const e = await getEtapaActiva();
-    if (!e) { setSinEtapa(true); setCargando(false); return; }
+    if (!e) { setSinEtapa(true); return; }
     const snap = await getSnapshot(e);
     setEtapa(snap.etapa);
     setMomentos(snap.momentos);
-    setCargando(false);
   }, []);
 
   useEffect(() => { cargar(); }, [cargar]);
@@ -96,7 +93,8 @@ export default function BarcelonaPage() {
           etapaId={etapa?.id ?? null}
           versionFoto={versionFoto}
           dias={dias}
-          onBack={() => router.push(`/${user}`)}
+          // Volver de verdad (como el gesto), no apilar otra pantalla encima
+          onBack={() => (window.history.length > 1 ? router.back() : router.push(`/${user}`))}
           onAjustes={() => ir("ajustes")}
           onFoto={() => setEligiendoFoto(true)}
         />
@@ -111,7 +109,7 @@ export default function BarcelonaPage() {
           ) : (
             <>
               {/* Lo de hoy */}
-              {!cargando && etapa && <Hoy etapaId={etapa.id} ir={ir} />}
+              <Hoy ir={ir} />
 
               {/* Lo próximo de la agenda, solo si es de esta semana */}
               {proximos.length > 0 && proximos[0].fecha <= sumarDias(hoy, 7) && (
@@ -296,12 +294,12 @@ function textoTurno(t: Turno | undefined): string {
   return t.tipo;
 }
 
-async function cargarHoy(etapaId: string): Promise<DatosHoy> {
+async function cargarHoy(): Promise<DatosHoy> {
   const hoy = hoyMadrid();
   const [plan, turnos, gastos] = await Promise.all([
     supabase.from("super_plan").select("receta_id, texto").eq("fecha", hoy).eq("momento", "cena").maybeSingle(),
     supabase.from("trabajo_turnos").select("*").eq("fecha", hoy),
-    getGastos(etapaId),
+    getEtapaActiva().then((e) => (e ? getGastos(e.id) : [])),
   ]);
   let cena: string | null = plan.data?.texto ?? null;
   if (plan.data?.receta_id) {
@@ -316,14 +314,33 @@ async function cargarHoy(etapaId: string): Promise<DatosHoy> {
   };
 }
 
-function Hoy({ etapaId, ir }: { etapaId: string; ir: (id: string) => void }) {
+// Lo último que se vio se guarda en el móvil: al abrir sale al
+// instante y se actualiza por detrás, sin esperar a la red.
+const CLAVE_HOY = "ra-bcn-hoy";
+
+function leerHoyGuardado(): DatosHoy | null {
+  try {
+    const g = JSON.parse(localStorage.getItem(CLAVE_HOY) ?? "null") as { fecha: string; datos: DatosHoy } | null;
+    return g && g.fecha === hoyMadrid() ? g.datos : null;
+  } catch { return null; }
+}
+
+function Hoy({ ir }: { ir: (id: string) => void }) {
   const [datos, setDatos] = useState<DatosHoy | null>(null);
 
   useEffect(() => {
     let vivo = true;
-    cargarHoy(etapaId).then((d) => { if (vivo) setDatos(d); }).catch(() => { /* sin datos: no se pinta */ });
+    const guardado = leerHoyGuardado();
+    if (guardado) Promise.resolve().then(() => { if (vivo) setDatos((d) => d ?? guardado); });
+    cargarHoy()
+      .then((d) => {
+        if (!vivo) return;
+        setDatos(d);
+        try { localStorage.setItem(CLAVE_HOY, JSON.stringify({ fecha: hoyMadrid(), datos: d })); } catch { /* da igual */ }
+      })
+      .catch(() => { /* sin red: se queda lo guardado */ });
     return () => { vivo = false; };
-  }, [etapaId]);
+  }, []);
 
   if (!datos) return <div style={{ height: 92, marginTop: 10, borderRadius: 16, background: BCN.arenaOsc, opacity: 0.45 }} />;
 

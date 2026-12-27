@@ -30,7 +30,7 @@ const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
  */
 const SECCIONES = [
   "super", "trabajo", "gastos", "agenda", "historia", "mapa",
-  "contactos", "nuestra-barcelona",
+  "nuestra-barcelona",
 ] as const;
 type Seccion = (typeof SECCIONES)[number];
 

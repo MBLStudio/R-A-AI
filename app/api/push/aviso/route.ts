@@ -77,14 +77,6 @@ function componer(tipo: string, quien: string, que: string, extra: string, desti
         url: `${base}/gastos`,
       };
 
-    case "contacto":
-      return {
-        title: `${quien} ha guardado un contacto 📇`,
-        body: que ? `${que}. Por si te hace falta.` : "Por si te hace falta.",
-        tag: "bcn-contacto",
-        url: `${base}/contactos`,
-      };
-
     default:
       return null;
   }

@@ -77,13 +77,6 @@ export default function AjustesPage() {
             </p>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <Tarjeta onClick={() => router.push(`/${user}/barcelona/resumen-semanal`)}>
-                <p style={{ fontSize: 15, fontWeight: 600, color: BCN.tinta, margin: 0 }}>📊 Resumen semanal</p>
-                <p style={{ fontSize: 12.5, color: BCN.humo, margin: "3px 0 0" }}>
-                  Cómo ha ido la semana, escrito por vuestro copiloto
-                </p>
-              </Tarjeta>
-
               <Tarjeta onClick={() => router.push(`/${user}/barcelona/nuestra-barcelona`)}>
                 <p style={{ fontSize: 15, fontWeight: 600, color: BCN.tinta, margin: 0 }}>📖 Nuestra Barcelona</p>
                 <p style={{ fontSize: 12.5, color: BCN.humo, margin: "3px 0 0" }}>

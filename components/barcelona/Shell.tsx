@@ -4,6 +4,7 @@ import { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { BCN } from "@/lib/barcelona/types";
+import { useAtras } from "./useAtras";
 
 /* ═══════════════════════════════════════════════════════════
    Piezas compartidas de Proyecto Barcelona
@@ -121,6 +122,7 @@ export function Vacio({ icon, titulo, texto, accion }: {
 export function Hoja({ abierta, onCerrar, titulo, children }: {
   abierta: boolean; onCerrar: () => void; titulo: string; children: ReactNode;
 }) {
+  useAtras(abierta, onCerrar);
   return (
     <AnimatePresence>
       {abierta && (

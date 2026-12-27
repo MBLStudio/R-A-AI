@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { BCN, type Etapa } from "@/lib/barcelona/types";
 import { Visor, useVisor } from "@/components/barcelona/Visor";
+import { useAtras } from "@/components/barcelona/useAtras";
 import { Media } from "@/components/barcelona/Media";
 import { BocadilloOlmo } from "@/components/barcelona/Olmo";
 import type { UserName } from "@/store/userStore";
@@ -44,6 +45,7 @@ export function Asistente({ etapa, usuario }: { etapa: Etapa | null; usuario: Us
   const [pensando, setPensando] = useState(false);
   const [hayFoto, setHayFoto] = useState(false);
   const [ampliada, setAmpliada] = useState(false);
+  useAtras(abierto, () => setAbierto(false));
   const finRef = useRef<HTMLDivElement>(null);
 
   // ¿Han dejado una imagen propia en /public/asistente.webp?

@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { urlEsVideo } from "@/lib/upload";
+import { useAtras } from "./useAtras";
 
 /* ═══════════════════════════════════════════════════════════
    Ver una foto en grande.
@@ -232,19 +233,12 @@ export function Visor({ fotos, indice, onCerrar }: {
       }
     };
 
-    // Una entrada en el historial: así el gesto de volver cierra la
-    // foto en vez de sacarte de la pantalla que estabas mirando.
-    window.history.pushState({ visor: true }, "");
-    const atras = () => onCerrar();
-
     window.addEventListener("keydown", teclas);
-    window.addEventListener("popstate", atras);
-    return () => {
-      window.removeEventListener("keydown", teclas);
-      window.removeEventListener("popstate", atras);
-      if (window.history.state?.visor) window.history.back();
-    };
+    return () => window.removeEventListener("keydown", teclas);
   }, [abierto, ir, onCerrar, ampliada, reiniciarZoom]);
+
+  // El gesto de volver cierra la foto en vez de sacarte de la pantalla
+  useAtras(abierto, onCerrar);
 
   // Mientras se mira una foto, el fondo no se mueve
   useEffect(() => {
