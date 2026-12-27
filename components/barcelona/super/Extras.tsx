@@ -7,7 +7,7 @@ import { diasDeSemana, fechaCorta, fechaLarga, lunesDe, sumarDias } from "@/lib/
 import {
   ACTIVIDAD, EQUIPOS, MOMENTOS, necesidades, parteComidaYCena, guardarPerfil, guardarEquipos, pedirACocina,
   type Actividad, type Equipo, type Hueco, type Momento, type Perfil, type ResumenSemana, type SesionBatch,
-  type Propuesta, type Receta,
+  type Propuesta, type Receta, type CompraDelMenu,
 } from "@/lib/barcelona/super";
 import { Hoja, Campo, Boton, estiloInput } from "../Shell";
 import { BotonIA, Pensando, Aviso, Etiqueta, Portada, Nutri, VERDE } from "./Comun";
@@ -73,7 +73,7 @@ async function proponerConIA(
   quien: string,
   nombreDe: (p: Propuesta) => string,
   onProgreso: (hechas: number, total: number) => void,
-): Promise<{ propuestas: Propuesta[]; error: string | null }> {
+): Promise<{ propuestas: Propuesta[]; sinUsar: string[]; error: string | null }> {
   const tandas: { fecha: string; momento: Momento }[][] = [];
   for (const h of [...huecos].sort((a, b) => a.fecha.localeCompare(b.fecha))) {
     const ultima = tandas[tandas.length - 1];
@@ -81,17 +81,20 @@ async function proponerConIA(
     else tandas.push([h]);
   }
   const propuestas: Propuesta[] = [];
+  const sinUsar = new Set<string>();
   for (let i = 0; i < tandas.length; i++) {
     onProgreso(i, tandas.length);
     const res = await pedirACocina({ accion: "proponer", huecos: tandas[i], deseo, evitar: propuestas.map(nombreDe) }, quien);
-    if (!res.ok) return { propuestas, error: res.error };
+    if (!res.ok) return { propuestas, sinUsar: [...sinUsar], error: res.error };
     propuestas.push(...(res.propuestas ?? []));
+    // Lo que caduca pronto solo cuenta en la primera semana
+    if (i === 0) (res.sinUsar ?? []).forEach((x) => sinUsar.add(x));
   }
   onProgreso(tandas.length, tandas.length);
-  return { propuestas, error: null };
+  return { propuestas, sinUsar: [...sinUsar], error: null };
 }
 
-type Paso = "elegir" | "pensando" | "revisar" | "guardando";
+type Paso = "elegir" | "pensando" | "revisar" | "guardando" | "compra";
 type Revisable = Propuesta & { fuera: boolean };
 
 const clave = (h: { fecha: string; momento: string }) => `${h.fecha}|${h.momento}`;
@@ -118,12 +121,16 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
   const [propuestas, setPropuestas] = useState<Revisable[]>([]);
   const [cambiando, setCambiando] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sinUsar, setSinUsar] = useState<string[]>([]);
+  const [compra, setCompra] = useState<CompraDelMenu | null>(null);
 
   useEffect(() => {
     if (!abierta) return;
     setPaso("elegir");
     setError(null);
     setPropuestas([]);
+    setSinUsar([]);
+    setCompra(null);
     setCambiando(null);
     setRehacer(huecos.length === 0 && ocupados.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -147,6 +154,7 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
     }
     if (res.error) setError(`${res.error} Os enseño lo que ha dado tiempo a preparar.`);
     setPropuestas(res.propuestas.map((p) => ({ ...p, fuera: false })));
+    setSinUsar(res.sinUsar);
     setPaso("revisar");
   };
 
@@ -170,21 +178,23 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
   const guardar = async () => {
     setPaso("guardando");
     setError(null);
-    const res = await pedirACocina({ accion: "aplicar", propuestas: dentro.map((x) => ({ fecha: x.fecha, momento: x.momento, receta_id: x.receta_id, receta: x.receta })) }, quien);
+    const res = await pedirACocina({ accion: "aplicar", propuestas: dentro.map((x) => ({ fecha: x.fecha, momento: x.momento, receta_id: x.receta_id, receta: x.receta })), compra: true }, quien);
     if (!res.ok) {
       setError(res.error);
       setPaso("revisar");
       return;
     }
     onHecho();
-    onCerrar();
+    if (!res.compra) return onCerrar();
+    setCompra(res.compra);
+    setPaso("compra");
   };
 
   const ideas = ["Más pollo", "Arroces", "Algo de cuchara", "Platos de la abuela", "Cenas ligeras", "Pasta"];
   const ocupado = paso === "pensando" || paso === "guardando";
 
   return (
-    <Hoja abierta={abierta} onCerrar={() => { if (!ocupado) onCerrar(); }} titulo={paso === "revisar" ? "Vuestra semana" : "Planificar con la IA"}>
+    <Hoja abierta={abierta} onCerrar={() => { if (!ocupado) onCerrar(); }} titulo={paso === "revisar" ? "Vuestra semana" : paso === "compra" ? "Semana guardada ✓" : "Planificar con la IA"}>
       {paso === "pensando" && (
         <>
           <Pensando texto={progreso.total > 1 ? `Semana ${Math.min(progreso.hechas + 1, progreso.total)} de ${progreso.total}` : "Preparando vuestro menú"} />
@@ -247,6 +257,11 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
             🔄 para otra idea, ✕ para quitar un plato. Hasta que no guardéis, no cambia nada.
           </p>
           {error && <div style={{ marginBottom: 10 }}><Aviso>{error}</Aviso></div>}
+          {sinUsar.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <Aviso>Caduca pronto y no se ha usado: {sinUsar.join(", ")}. Cambia algún plato con 🔄 si queréis aprovecharlo.</Aviso>
+            </div>
+          )}
 
           {[...new Set(propuestas.map((p) => p.fecha))].sort().map((f) => (
             <div key={f} style={{ marginBottom: 12 }}>
@@ -267,7 +282,7 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <p style={{ fontSize: 10.5, fontWeight: 800, color: BCN.humo, textTransform: "uppercase", letterSpacing: "0.08em", margin: 0 }}>
-                          {MOMENTOS[p.momento].icon} {p.momento === "comida" ? "Comida · tupper" : "Cena"}
+                          {MOMENTOS[p.momento].icon} {p.momento === "comida" ? (r?.etiquetas?.includes("tupper") ? "Comida · tupper" : "Comida") : "Cena"}
                           {p.receta_id ? (fijo ? " · ⭐ fijo" : " · vuestro") : " · nuevo"}
                         </p>
                         {cambiando === k ? (
@@ -305,6 +320,36 @@ export function HojaPlanificar({ abierta, huecos, ocupados = [], recetas, quien,
               Guardar {dentro.length} {dentro.length === 1 ? "plato" : "platos"}
             </Boton>
           </div>
+        </>
+      )}
+
+      {paso === "compra" && compra && (
+        <>
+          <div style={{ background: "white", borderRadius: 14, border: `1px solid ${BCN.arenaOsc}`, padding: "14px 15px", marginBottom: 12 }}>
+            {compra.faltan.length === 0 ? (
+              <p style={{ fontSize: 15, color: BCN.tinta, margin: 0, lineHeight: 1.5 }}>
+                🎉 <strong>No os falta nada:</strong> con lo que hay en casa tenéis la semana.
+              </p>
+            ) : (
+              <>
+                <p style={{ fontSize: 15, color: BCN.tinta, margin: "0 0 8px", fontWeight: 700 }}>🛒 Para esta semana solo os falta:</p>
+                <p style={{ fontSize: 14.5, color: BCN.tinta, margin: 0, lineHeight: 1.55 }}>{compra.faltan.join(", ")}</p>
+                <p style={{ fontSize: 12.5, color: BCN.humo, margin: "10px 0 0" }}>
+                  {compra.anadidos > 0
+                    ? `${compra.anadidos} ${compra.anadidos === 1 ? "cosa añadida" : "cosas añadidas"} a la lista de la compra.`
+                    : "Ya estaba todo en la lista de la compra."}
+                </p>
+              </>
+            )}
+          </div>
+          {compra.yaTeneis.length > 0 && (
+            <div style={{ background: `${VERDE}10`, borderRadius: 14, border: `1px solid ${VERDE}40`, padding: "12px 15px", marginBottom: 14 }}>
+              <p style={{ fontSize: 13.5, color: BCN.tinta, margin: 0, lineHeight: 1.5 }}>
+                🧊 <strong>De casa se usa:</strong> {compra.yaTeneis.join(", ")}
+              </p>
+            </div>
+          )}
+          <Boton onClick={onCerrar} color={VERDE}>Listo</Boton>
         </>
       )}
     </Hoja>

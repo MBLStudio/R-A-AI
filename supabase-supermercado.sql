@@ -154,3 +154,29 @@ ALTER TABLE super_nevera  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE super_compras ENABLE ROW LEVEL SECURITY;
 ALTER TABLE super_perfiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE super_ajustes  ENABLE ROW LEVEL SECURITY;
+
+-- ─────────────────────────────────────────────────────────────
+-- Añadido el 27/12/2026: nevera por fotos.
+--   · ubicacion        → nevera, congelador o despensa.
+--   · caduca_estimada  → la fecha la ha calculado la IA (un fresco
+--                        sin etiqueta); se enseña con ≈.
+-- Se puede pegar entero las veces que haga falta: no repite nada.
+-- ─────────────────────────────────────────────────────────────
+ALTER TABLE super_nevera ADD COLUMN IF NOT EXISTS ubicacion TEXT NOT NULL DEFAULT 'nevera';
+ALTER TABLE super_nevera ADD COLUMN IF NOT EXISTS caduca_estimada BOOLEAN NOT NULL DEFAULT false;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'super_nevera_ubicacion_check') THEN
+    ALTER TABLE super_nevera ADD CONSTRAINT super_nevera_ubicacion_check
+      CHECK (ubicacion IN ('nevera', 'congelador', 'despensa'));
+  END IF;
+END $$;
+
+-- Lo que ya había se coloca según su sección
+UPDATE super_nevera SET ubicacion = 'congelador' WHERE ubicacion = 'nevera' AND seccion = 'congelados';
+UPDATE super_nevera SET ubicacion = 'despensa'   WHERE ubicacion = 'nevera' AND seccion IN ('despensa', 'bebidas', 'panaderia');
+
+-- La airfryer entra en los aparatos de la cocina
+UPDATE super_ajustes SET valor = valor || '["airfryer"]'::jsonb, updated_at = NOW()
+WHERE clave = 'equipos' AND NOT valor ? 'airfryer';

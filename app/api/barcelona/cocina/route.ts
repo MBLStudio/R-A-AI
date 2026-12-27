@@ -3,10 +3,11 @@ import Anthropic from "@anthropic-ai/sdk";
 import { supabase } from "@/lib/supabase";
 import { getTurnos, sumarDias, fechaCorta, textoTramos, type Turno } from "@/lib/barcelona/trabajo";
 import {
-  SECCIONES, EQUIPOS, EQUIPOS_INICIALES, avisoAlergia,
-  type Receta, type RecetaNueva, type ItemNevera, type Momento, type Hueco, type Equipo,
-  type PeticionCocina, type RespuestaCocina, type Seccion, type Unidad,
-  type SesionBatch, type ResumenSemana, type Propuesta,
+  SECCIONES, UBICACIONES, EQUIPOS, EQUIPOS_INICIALES, avisoAlergia, mismoProducto, seccionDe, ubicacionDe,
+  calcularCompra, anadirALista,
+  type Receta, type RecetaNueva, type ItemNevera, type ItemLista, type Momento, type Hueco, type Equipo,
+  type PeticionCocina, type RespuestaCocina, type Seccion, type Unidad, type Ubicacion,
+  type SesionBatch, type ResumenSemana, type Propuesta, type ProductoInventario, type CompraDelMenu,
 } from "@/lib/barcelona/super";
 
 /* ============================================================
@@ -14,9 +15,12 @@ import {
 
    Una sola puerta con estas cosas que sabe hacer:
      · proponer  → platos para unos huecos del menú, sin guardar
-     · aplicar   → guarda lo propuesto (y lo que se ha quitado)
+     · aplicar   → guarda lo propuesto (y lo que se ha quitado), y si
+                   se pide deja hecha la lista de la compra
      · plan      → proponer y guardar de una vez
      · foto      → la receta de un plato que habéis cocinado
+     · inventario → lo que hay en casa, a partir de fotos de la
+                   nevera, el congelador y la despensa
      · nevera    → tres recetas con lo que hay en casa
      · receta    → una receta a partir de una idea suelta
      · importar  → una receta a partir de un enlace o un texto
@@ -109,18 +113,22 @@ async function voz(fecha: string): Promise<string> {
   const tienen = hay.map((e) => EQUIPOS[e].label.toLowerCase()).join(", ");
   const faltan = (Object.keys(EQUIPOS) as Equipo[]).filter((e) => !hay.includes(e)).map((e) => EQUIPOS[e].label.toLowerCase());
 
-  return `Eres la cocinera de confianza de Alejandro y Rut, una pareja joven que vive en Barcelona y se va a vivir junta. Quieren comer sano y rico, sin dietas estrictas ni contar cada gramo.
+  return `Eres la cocinera de confianza de Alejandro y Rut, una pareja joven que ya vive junta en Barcelona. Quieren comer sano y rico, sin dietas estrictas ni contar cada gramo.
 
 Cómo viven:
-- Los dos trabajan por la mañana o a la hora de comer. Por eso, normalmente por la noche cocinan la cena y, a la vez, la comida del día siguiente, que se llevan en tupper.
+- Alejandro teletrabaja de 9 a 17 y come en casa: su comida no hace falta llevarla.
+- Rut trabaja en tienda con turnos que cambian. Los días que trabaja a la hora de comer se lleva la comida en tupper: el tupper es SOLO para ella y solo esos días.
+- Normalmente cocinan por la noche la cena y, cuando toca tupper, también la comida del día siguiente.
 - Compran en súper de barrio (Mercadona, Bonpreu, Lidl) y en mercado. Presupuesto ajustado: buena relación calidad-precio.
 
-Su cocina: ${tienen}.${faltan.length ? ` NO tienen ${faltan.join(", ")}: ninguna receta puede necesitarlo.` : ""}
+Su cocina: ${tienen}.${faltan.length ? ` NO tienen ${faltan.join(", ")}: ninguna receta puede necesitarlo.` : ""}${hay.includes("airfryer") ? " Tienen freidora de aire: úsala cuando encaje (patatas, empanados, pollo, verduras asadas), que ahorra aceite y tiempo." : ""}
 
 Lo que buscan: COMIDA DE CASA DE TODA LA VIDA. Sobre todo española, y también los básicos de fuera que come todo el mundo. Sencilla pero no básica: platos reconocibles, con sabor y bien hechos, como los haría una madre. Se vale algún toque que los haga especiales, pero sin convertirlos en otra cosa.
 Su estilo, por ejemplo: alubias con chorizo, lentejas estofadas, garbanzos con espinacas, patatas a la riojana, albóndigas en salsa, carne guisada con patatas, macarrones con chorizo, pisto con huevo, tortilla de patatas, judías verdes con patatas, sopa castellana, lomo en salsa, ensaladilla; y de fuera, lo de siempre: espaguetis a la boloñesa o carbonara, lasaña, fajitas o burritos de pollo, hamburguesa casera, pizza casera, arroz tres delicias.
 - POLLO: lo comen mucho y les gusta. Ponlo a menudo (unas tres veces por semana entre comidas y cenas) y cada vez de una forma distinta: al ajillo, en pepitoria, al limón, en salsa, empanado, a la plancha con verduras, en fajitas, con arroz, guisado con patatas…
 - ARROZ: también les gusta mucho. Arroz con pollo, arroz a la cubana, arroz tres delicias, arroz caldoso, arroz con verduras… al menos un par de veces por semana.
+- PATATAS: les encantan en cualquier forma (fritas, a lo pobre, en tortilla, asadas, guisadas, en puré, en la freidora de aire…). Que salgan a menudo, de base o de guarnición.
+- EMPANADO: el pollo o el pavo empanado les encanta. Ponlo de vez en cuando, y si tienen freidora de aire, hecho en ella.
 
 Lo que no se negocia:
 - Rut es ALÉRGICA A LAS NUECES. Nunca uses nueces ni mezclas de frutos secos, ni como topping ni en salsas.
@@ -151,14 +159,25 @@ async function gustos(): Promise<{ texto: string; recetas: Receta[] }> {
   return { texto: texto || "Todavía no han valorado ningún plato.", recetas };
 }
 
-async function textoNevera(): Promise<{ texto: string; items: ItemNevera[] }> {
+/**
+ * Lo que hay en casa, por orden de caducidad. Lo que caduca en tres
+ * días (y no está congelado) va marcado con ⚠️: tiene que gastarse ya.
+ */
+async function textoNevera(): Promise<{ texto: string; items: ItemNevera[]; urgentes: ItemNevera[] }> {
   const { data } = await supabase.from("super_nevera").select("*").limit(300);
   const items = (data ?? []) as ItemNevera[];
-  if (!items.length) return { texto: "La nevera está vacía o sin apuntar.", items };
+  if (!items.length) return { texto: "La nevera está vacía o sin apuntar.", items, urgentes: [] };
+  const hoy = hoyEnMadrid();
+  const tope = sumarDias(hoy, 3);
+  const urgentes = items.filter((i) => i.ubicacion !== "congelador" && i.caduca && i.caduca >= hoy && i.caduca <= tope);
   const lineas = [...items]
     .sort((a, b) => (a.caduca ?? "9999").localeCompare(b.caduca ?? "9999"))
-    .map((i) => `- ${i.nombre}${i.cantidad ? ` (${i.cantidad})` : ""}${i.caduca ? ` · caduca ${fechaCorta(i.caduca)}` : ""}`);
-  return { texto: lineas.join("\n"), items };
+    .map((i) => {
+      const donde = i.ubicacion === "congelador" ? " · ❄️ congelado" : i.ubicacion === "despensa" ? " · despensa" : "";
+      const fecha = i.caduca ? ` · caduca ${fechaCorta(i.caduca)}${i.caduca_estimada ? " (aprox.)" : ""}` : "";
+      return `- ${urgentes.includes(i) ? "⚠️ " : ""}${i.nombre}${i.cantidad ? ` (${i.cantidad})` : ""}${donde}${fecha}`;
+    });
+  return { texto: lineas.join("\n"), items, urgentes };
 }
 
 /* ─── Llamada a Claude ─────────────────────────────────────── */
@@ -243,6 +262,11 @@ function lineaTurno(nombre: string, t: Turno | undefined): string {
   return `${nombre}: trabaja ${textoTramos(t.tramos)}`;
 }
 
+/** Rut se lleva tupper si ese día trabaja a la hora de comer (algún tramo pisa las 13:30–15:00). */
+function rutLlevaTupper(t: Turno | undefined): boolean {
+  return t?.tipo === "trabajo" && t.tramos.some((x) => x.inicio < "15:00" && x.fin > "13:30");
+}
+
 /** 1 = lunes … 7 = domingo */
 function diaDeSemana(fecha: string): number {
   return ((new Date(`${fecha}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
@@ -262,7 +286,7 @@ function huecosValidos(huecos: HuecoPedido[], tope: number): HuecoPedido[] {
  */
 async function proponer(
   huecos: HuecoPedido[], deseo: string, evitar: string[],
-): Promise<{ ok: true; propuestas: Propuesta[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; propuestas: Propuesta[]; sinUsar?: string[] } | { ok: false; error: string }> {
   const validos = huecosValidos(huecos, MAX_HUECOS);
   if (!validos.length) return { ok: false, error: "No hay huecos que rellenar." };
 
@@ -270,8 +294,9 @@ async function proponer(
   const desde = fechas[0];
   const hasta = fechas[fechas.length - 1];
 
-  const [g, turnosRut, turnosAle, cercano, sistemaBase] = await Promise.all([
+  const [g, n, turnosRut, turnosAle, cercano, sistemaBase] = await Promise.all([
     gustos(),
+    textoNevera(),
     getTurnos("rut", desde, hasta),
     getTurnos("alejandro", desde, hasta),
     // Lo que ya está en el menú alrededor, para no repetir
@@ -323,26 +348,40 @@ async function proponer(
 
   const dias = [...new Set(paraIA.map((h) => h.fecha))].sort().map((f) => {
     const momentos = paraIA.filter((h) => h.fecha === f).map((h) => h.momento).join(" y ");
-    return `${f} (${fechaCorta(f)}) → hay que poner: ${momentos}\n   ${lineaTurno("Rut", turnosRut.find((t) => t.fecha === f))} · ${lineaTurno("Alejandro", turnosAle.find((t) => t.fecha === f))}`;
+    const turnoRut = turnosRut.find((t) => t.fecha === f);
+    const comida = paraIA.some((h) => h.fecha === f && h.momento === "comida")
+      ? `\n   Comida: ${rutLlevaTupper(turnoRut) ? "Rut trabaja → TUPPER para ella (Alejandro come lo mismo en casa)" : "los dos comen en casa → sin tupper"}`
+      : "";
+    return `${f} (${fechaCorta(f)}) → hay que poner: ${momentos}\n   ${lineaTurno("Rut", turnoRut)} · ${lineaTurno("Alejandro", turnosAle.find((t) => t.fecha === f))}${comida}`;
   }).join("\n");
 
   const system = `${sistemaBase}
 
 Ahora organizas su MENÚ de comidas y cenas. Reglas:
 - Rellena exactamente los huecos que se piden, ni uno más.
-- Toda comida tiene que poder hacerse la noche antes y llevarse en tupper (comerse templada o recalentada en microondas). Etiqueta "tupper".
-- Piensa la cena de un día y la comida del día siguiente como UNA sesión de cocina por la noche: entre las dos, una hora como mucho, y mejor si comparten algún ingrediente o elaboración.
+- Las comidas marcadas TUPPER tienen que poder hacerse la noche antes y llevarse (comerse templadas o recalentadas en microondas): etiqueta "tupper". Las demás comidas son en casa: algo sencillo que se haga a mediodía en media hora como mucho, o que salga de la cena de la noche antes.
+- Cuando toca tupper, piensa la cena de la noche antes y esa comida como UNA sesión de cocina: entre las dos, una hora como mucho, y mejor si comparten algún ingrediente o elaboración.
 - Mira los horarios de cada día: si Rut sale a las 20:30 o más tarde, esa noche todo rápido (cena de 20 minutos como mucho: un revuelto, una tortilla, pollo a la plancha con ensalada, unas fajitas…). Los días que libran los dos, algo con más fundamento para cocinar juntos: un buen guiso, un arroz… ("para dos").
 - Variedad: pollo unas tres veces por semana (nunca dos veces seguidas ni preparado igual), arroz al menos dos veces, legumbre 2 o 3 veces, como mucho un pescado y verdura todos los días.
 - Sus platos FIJOS (⭐) son los suyos de siempre: ponlos a menudo, cada uno al menos una vez cada dos semanas si no están ya en el menú cerca. Los que les encantan o les gustan, puedes repetirlos más o menos en uno de cada cuatro huecos. En los dos casos, usa el id exacto en "reutilizar" y no repitas nada comido en los últimos 10 días.
 - Nunca propongas nada de lo que NO quieren.
 - Las recetas nuevas, para 2 raciones y SIN pasos (los pasos se piden aparte cuando los quieran ver).
 
+LO QUE HAY EN CASA (te lo paso abajo, por orden de caducidad):
+- Prioriza lo que ya tienen, empezando por lo que caduca antes.
+- Lo marcado ⚠️ caduca en tres días o menos: tiene que salir sí o sí en algún plato, y en los primeros días de estos huecos.
+- Lo congelado (❄️) úsalo si encaja, sin obligación de gastarlo.
+- Que haya que comprar lo mínimo: presupuesto ajustado. Aprovecha un mismo ingrediente en varios platos de la semana antes que comprar otro.
+- En las recetas nuevas, llama a lo que ya tienen igual que en la lista de casa, para que la compra lo descuente.
+
 Sus gustos:
 ${g.texto}`;
 
   const usuario = `Huecos a rellenar y horarios de cada día:
 ${dias}
+
+Lo que hay en casa:
+${n.texto}
 
 Platos que ya tienen en el menú cerca de estas fechas (no los repitas):
 ${yaEnMenu || "Ninguno."}
@@ -416,11 +455,52 @@ ${deseo ? `\nLo que les apetece esta vez: ${deseo}` : ""}`;
   }
 
   propuestas.sort((a, b) => clavePlato(a).localeCompare(clavePlato(b)));
-  return { ok: true, propuestas };
+  return { ok: true, propuestas, sinUsar: await sinUsar(n.urgentes, propuestas) };
+}
+
+/**
+ * Lo que caduca ya y ningún plato propuesto usa. La IA casi siempre
+ * cumple, pero si no, que lo veáis antes de guardar.
+ */
+async function sinUsar(urgentes: ItemNevera[], propuestas: Propuesta[]): Promise<string[]> {
+  if (!urgentes.length) return [];
+  const ids = [...new Set(propuestas.map((p) => p.receta_id).filter((x): x is string => !!x))];
+  const { data } = ids.length
+    ? await supabase.from("super_recetas").select("ingredientes").in("id", ids)
+    : { data: [] };
+  const ingredientes = [
+    ...((data ?? []) as Pick<Receta, "ingredientes">[]).flatMap((r) => r.ingredientes ?? []),
+    ...propuestas.flatMap((p) => p.receta?.ingredientes ?? []),
+  ].map((i) => i.nombre);
+  return urgentes
+    .filter((u) => !ingredientes.some((i) => mismoProducto(u.nombre, i)))
+    .map((u) => u.nombre);
+}
+
+/**
+ * La compra de unos platos recién guardados: suma sus ingredientes,
+ * resta lo que hay en casa y añade a la lista lo que no estaba.
+ */
+async function prepararCompra(filas: Omit<Hueco, "id">[], quien: string): Promise<CompraDelMenu | null> {
+  const ids = [...new Set(filas.map((f) => f.receta_id).filter((x): x is string => !!x))];
+  if (!ids.length) return null;
+  const [recetas, nevera, lista] = await Promise.all([
+    supabase.from("super_recetas").select("*").in("id", ids),
+    supabase.from("super_nevera").select("*").limit(1000),
+    supabase.from("super_lista").select("*").limit(1000),
+  ]);
+  const { productos, yaTeneis } = calcularCompra(
+    filas.map((f) => ({ ...f, id: "" })),
+    (recetas.data ?? []) as Receta[],
+    (nevera.data ?? []) as ItemNevera[],
+  );
+  const anadidos = await anadirALista(productos, "menu", quien, (lista.data ?? []) as ItemLista[]);
+  if (anadidos === null) return null;
+  return { faltan: productos.map((p) => p.nombre), anadidos, yaTeneis };
 }
 
 /** Guarda propuestas: crea las recetas nuevas, las pone en el menú y limpia lo sustituido. */
-async function aplicar(propuestas: Propuesta[], quien: string): Promise<RespuestaCocina> {
+async function aplicar(propuestas: Propuesta[], quien: string, conCompra = false): Promise<RespuestaCocina> {
   const vistos = new Set<string>();
   const validas = (Array.isArray(propuestas) ? propuestas : [])
     .filter((p) => p && /^\d{4}-\d{2}-\d{2}$/.test(p.fecha) && (p.momento === "comida" || p.momento === "cena"))
@@ -490,7 +570,9 @@ async function aplicar(propuestas: Propuesta[], quien: string): Promise<Respuest
     }
   }
 
-  return { ok: true, rellenados: filas.length };
+  // El menú ya está guardado: si la compra falla, se prepara luego desde la lista
+  const compra = conCompra ? await prepararCompra(filas, quien) : null;
+  return { ok: true, rellenados: filas.length, ...(compra ? { compra } : {}) };
 }
 
 /** Proponer y guardar de una vez: para el 🔄 de un plato y para completar la compra. */
@@ -503,18 +585,21 @@ async function plan(huecos: HuecoPedido[], deseo: string, quien: string): Promis
 
 /* ─── un plato desde una foto ──────────────────────────────── */
 
-async function desdeFoto(fotoUrl: string, texto: string): Promise<RespuestaCocina> {
-  // Solo fotos subidas a la propia app
+/** Solo fotos subidas a la propia app: la IA no abre enlaces de fuera. */
+function fotoDeLaApp(fotoUrl: string): URL | null {
   const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  let url: URL;
   try {
-    url = new URL(fotoUrl);
+    const url = new URL(fotoUrl);
+    if (!base || url.origin !== new URL(base).origin || !url.pathname.includes("/storage/v1/object/public/")) return null;
+    return url;
   } catch {
-    return { ok: false, error: "Esa foto no se puede abrir." };
+    return null;
   }
-  if (!base || url.origin !== new URL(base).origin || !url.pathname.includes("/storage/v1/object/public/")) {
-    return { ok: false, error: "Esa foto no es de la app." };
-  }
+}
+
+async function desdeFoto(fotoUrl: string, texto: string): Promise<RespuestaCocina> {
+  const url = fotoDeLaApp(fotoUrl);
+  if (!url) return { ok: false, error: "Esa foto no es de la app." };
 
   const sistemaBase = await voz(hoyEnMadrid());
   const salida = await pedir<{ encontrada: boolean; receta: RecetaNueva }>({
@@ -543,6 +628,84 @@ Te enseñan la foto de un plato que han cocinado ELLOS en casa. Reconócelo y es
     ok: true,
     recetas: [conAviso({ ...sanear(salida.receta, true), origen: "nuestra", foto_url: url.toString(), valoracion: "encanta" })],
   };
+}
+
+/* ─── inventario: la nevera por fotos ──────────────────────── */
+
+const MAX_FOTOS = 6;
+const UBICACIONES_ENUM = Object.keys(UBICACIONES) as Ubicacion[];
+
+async function inventario(fotos: string[]): Promise<RespuestaCocina> {
+  const urls = [...new Set(fotos)]
+    .map(fotoDeLaApp)
+    .filter((u): u is URL => !!u)
+    .slice(0, MAX_FOTOS);
+  if (!urls.length) return { ok: false, error: "Haz al menos una foto de la nevera." };
+
+  const hoy = hoyEnMadrid();
+  type Visto = { nombre: string; cantidad: string; seccion: Seccion; ubicacion: Ubicacion; caduca: string; caduca_estimada: boolean };
+
+  const salida = await pedir<{ productos: Visto[] }>({
+    system: `Haces el inventario de la cocina de una pareja a partir de fotos de su nevera, su congelador y su despensa. Hoy es ${hoy}.
+Apunta cada producto que se vea, UNA vez (si sale en varias fotos, una sola línea):
+- nombre: genérico, como en un súper español y sin marca ("Leche semidesnatada", "Pechuga de pollo", "Yogur natural", "Tomate frito").
+- cantidad: aproximada y corta, como se diría en casa ("1 l", "medio paquete", "3 ud", "unos 400 g"). Vacío si no se puede saber.
+- seccion: la del súper donde se compra.
+- ubicacion: nevera, congelador o despensa, según la foto en la que sale.
+- caduca: AAAA-MM-DD. Si se lee en la etiqueta, esa fecha y caduca_estimada false. Si es un fresco sin fecha visible (fruta, verdura, carne o pescado de mercado, algo ya abierto), estímala a partir de hoy con criterio prudente y caduca_estimada true. Lo congelado y lo de despensa sin fecha legible, vacío.
+- No apuntes lo que no se distinga bien, los envases claramente vacíos ni lo que no sea comida o bebida.`,
+    usuario: [
+      ...urls.map((u) => ({ type: "image" as const, source: { type: "url" as const, url: u.toString() } })),
+      { type: "text", text: `${urls.length === 1 ? "Esta es la foto" : `Estas son las ${urls.length} fotos`}. Haz el inventario.` },
+    ],
+    effort: "low",
+    maxTokens: 8000,
+    esquema: {
+      type: "object", additionalProperties: false, required: ["productos"],
+      properties: {
+        productos: {
+          type: "array",
+          items: {
+            type: "object", additionalProperties: false,
+            required: ["nombre", "cantidad", "seccion", "ubicacion", "caduca", "caduca_estimada"],
+            properties: {
+              nombre: { type: "string" },
+              cantidad: { type: "string", description: "Aproximada; vacío si no se sabe." },
+              seccion: { type: "string", enum: SECCIONES_ENUM },
+              ubicacion: { type: "string", enum: UBICACIONES_ENUM },
+              caduca: { type: "string", description: "AAAA-MM-DD, o vacío." },
+              caduca_estimada: { type: "boolean" },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (!salida) return { ok: false, error: "La IA no ha podido ver las fotos. Prueba otra vez." };
+
+  // Fechas dentro de lo razonable y cada producto una vez por sitio
+  const fechaValida = (f: string) => /^\d{4}-\d{2}-\d{2}$/.test(f) && f >= sumarDias(hoy, -30) && f <= sumarDias(hoy, 3650);
+  const productos: ProductoInventario[] = [];
+  for (const v of salida.productos ?? []) {
+    const nombre = String(v.nombre ?? "").trim().slice(0, 80);
+    if (!nombre) continue;
+    const seccion = v.seccion in SECCIONES ? v.seccion : seccionDe(nombre);
+    const ubicacion = UBICACIONES_ENUM.includes(v.ubicacion) ? v.ubicacion : ubicacionDe(seccion);
+    if (productos.some((p) => p.ubicacion === ubicacion && mismoProducto(p.nombre, nombre))) continue;
+    const caduca = fechaValida(String(v.caduca ?? "")) ? v.caduca : null;
+    productos.push({
+      nombre,
+      cantidad: String(v.cantidad ?? "").trim().slice(0, 40) || null,
+      seccion,
+      ubicacion,
+      caduca,
+      caduca_estimada: !!caduca && v.caduca_estimada === true,
+    });
+  }
+
+  if (!productos.length) return { ok: false, error: "En las fotos no veo nada que apuntar. Prueba con más luz o más cerca." };
+  return { ok: true, inventario: productos };
 }
 
 /* ─── nevera ───────────────────────────────────────────────── */
@@ -965,10 +1128,13 @@ export async function POST(req: NextRequest) {
       break;
     }
     case "aplicar":
-      respuesta = await aplicar(Array.isArray(p.propuestas) ? p.propuestas : [], quien);
+      respuesta = await aplicar(Array.isArray(p.propuestas) ? p.propuestas : [], quien, p.compra === true);
       break;
     case "foto":
       respuesta = await desdeFoto(String(p.foto_url ?? ""), String(p.texto ?? ""));
+      break;
+    case "inventario":
+      respuesta = await inventario(Array.isArray(p.fotos) ? p.fotos.map(String) : []);
       break;
     case "nevera":
       respuesta = await desdeNevera(String(p.deseo ?? "").slice(0, 500));

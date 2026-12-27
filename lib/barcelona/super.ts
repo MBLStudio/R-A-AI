@@ -98,13 +98,29 @@ export interface ItemLista {
   created_at: string;
 }
 
+/** Dónde está guardado lo de casa. Lo congelado no corre prisa. */
+export type Ubicacion = "nevera" | "congelador" | "despensa";
+
 export interface ItemNevera {
   id: string;
   nombre: string;
   cantidad: string | null;
   seccion: Seccion;
+  ubicacion: Ubicacion;
   caduca: string | null;
+  /** La fecha la ha calculado la IA (un fresco sin etiqueta), no viene del envase. */
+  caduca_estimada: boolean;
   created_at: string;
+}
+
+/** Lo que la IA ve en las fotos de la nevera, antes de guardarlo. */
+export interface ProductoInventario {
+  nombre: string;
+  cantidad: string | null;
+  seccion: Seccion;
+  ubicacion: Ubicacion;
+  caduca: string | null;
+  caduca_estimada: boolean;
 }
 
 /* ─── Catálogos ────────────────────────────────────────────── */
@@ -123,6 +139,19 @@ export const SECCIONES: Record<Seccion, { label: string; icon: string; orden: nu
 };
 
 export const LISTA_SECCIONES = Object.keys(SECCIONES) as Seccion[];
+
+export const UBICACIONES: Record<Ubicacion, { label: string; icon: string }> = {
+  nevera:     { label: "Nevera",     icon: "🧊" },
+  congelador: { label: "Congelador", icon: "❄️" },
+  despensa:   { label: "Despensa",   icon: "🫙" },
+};
+
+/** Dónde va algo que se apunta sin decirlo: lo congelado al congelador, lo de bote a la despensa. */
+export function ubicacionDe(seccion: Seccion): Ubicacion {
+  if (seccion === "congelados") return "congelador";
+  if (seccion === "despensa" || seccion === "bebidas" || seccion === "panaderia") return "despensa";
+  return "nevera";
+}
 
 export const VALORACION: Record<Valoracion, { label: string; icon: string; color: string }> = {
   encanta: { label: "Nos encanta", icon: "❤️", color: BCN.teja },
@@ -438,7 +467,7 @@ export async function cerrarCompra(comprados: ItemLista[], aNevera: boolean): Pr
   if (aNevera) {
     const aGuardar = comprados
       .filter((i) => i.seccion !== "drogueria")
-      .map((i) => ({ nombre: i.nombre, cantidad: i.cantidad, seccion: i.seccion }));
+      .map((i) => ({ nombre: i.nombre, cantidad: i.cantidad, seccion: i.seccion, ubicacion: ubicacionDe(i.seccion) }));
     if (aGuardar.length) {
       const { error } = await supabase.from("super_nevera").insert(aGuardar);
       if (error) return false;
@@ -465,13 +494,56 @@ export async function anadirANevera(
 ): Promise<boolean> {
   const filas = productos
     .filter((p) => p.nombre.trim())
-    .map((p) => ({ nombre: p.nombre.trim(), cantidad: p.cantidad?.trim() || null, caduca: p.caduca || null, seccion: seccionDe(p.nombre) }));
+    .map((p) => {
+      const seccion = seccionDe(p.nombre);
+      return { nombre: p.nombre.trim(), cantidad: p.cantidad?.trim() || null, caduca: p.caduca || null, seccion, ubicacion: ubicacionDe(seccion) };
+    });
   if (!filas.length) return true;
   const { error } = await supabase.from("super_nevera").insert(filas);
   return !error;
 }
 
-export async function actualizarNevera(id: string, cambios: Partial<Pick<ItemNevera, "nombre" | "cantidad" | "caduca">>): Promise<boolean> {
+/**
+ * Lo que sale de las fotos, dentro de la nevera sin duplicar: si ya
+ * estaba (mismo producto en el mismo sitio) se pone al día; si no, se
+ * añade. Lo que no sale en las fotos no se toca: eso lo decide la
+ * pantalla, porque la IA puede no haberlo visto.
+ */
+export async function fusionarNevera(productos: ProductoInventario[], actuales: ItemNevera[]): Promise<boolean> {
+  const nuevos: Omit<ItemNevera, "id" | "created_at">[] = [];
+  const usados = new Set<string>();
+  for (const p of productos) {
+    if (!p.nombre.trim()) continue;
+    const previo = actuales.find((i) => !usados.has(i.id) && i.ubicacion === p.ubicacion && mismoProducto(i.nombre, p.nombre));
+    const fila = {
+      nombre: p.nombre.trim(),
+      cantidad: p.cantidad?.trim() || null,
+      seccion: p.seccion,
+      ubicacion: p.ubicacion,
+      caduca: p.caduca || null,
+      caduca_estimada: !!p.caduca && p.caduca_estimada,
+    };
+    if (previo) {
+      usados.add(previo.id);
+      // Una fecha de etiqueta que ya teníais no se cambia por una estimada
+      const conservarFecha = previo.caduca && !previo.caduca_estimada && fila.caduca_estimada;
+      const { error } = await supabase.from("super_nevera").update({
+        cantidad: fila.cantidad ?? previo.cantidad,
+        seccion: fila.seccion,
+        caduca: conservarFecha ? previo.caduca : fila.caduca ?? previo.caduca,
+        caduca_estimada: conservarFecha ? false : fila.caduca ? fila.caduca_estimada : previo.caduca_estimada,
+      }).eq("id", previo.id);
+      if (error) return false;
+    } else {
+      nuevos.push(fila);
+    }
+  }
+  if (!nuevos.length) return true;
+  const { error } = await supabase.from("super_nevera").insert(nuevos);
+  return !error;
+}
+
+export async function actualizarNevera(id: string, cambios: Partial<Pick<ItemNevera, "nombre" | "cantidad" | "caduca" | "ubicacion">>): Promise<boolean> {
   const { error } = await supabase.from("super_nevera").update(cambios).eq("id", id);
   return !error;
 }
@@ -505,7 +577,7 @@ export const EQUIPOS: Record<Equipo, { label: string; icon: string }> = {
   picadora:   { label: "Picadora",         icon: "🔪" },
 };
 
-export const EQUIPOS_INICIALES: Equipo[] = ["fuegos", "microondas", "batidora", "picadora"];
+export const EQUIPOS_INICIALES: Equipo[] = ["fuegos", "airfryer", "microondas", "batidora", "picadora"];
 
 export async function getEquipos(): Promise<Equipo[]> {
   const { data } = await supabase.from("super_ajustes").select("valor").eq("clave", "equipos").maybeSingle();
@@ -621,11 +693,21 @@ export interface ResumenSemana {
   consejo: string;
 }
 
+export interface CompraDelMenu {
+  /** Lo que hay que comprar para esos días (esté o no ya en la lista). */
+  faltan: string[];
+  /** Cuántas cosas se han añadido a la lista que no estaban. */
+  anadidos: number;
+  /** Lo que el menú usa y ya está en casa. */
+  yaTeneis: string[];
+}
+
 export type PeticionCocina =
   | { accion: "plan"; huecos: { fecha: string; momento: Momento }[]; deseo?: string }
   | { accion: "proponer"; huecos: { fecha: string; momento: Momento }[]; deseo?: string; evitar?: string[] }
-  | { accion: "aplicar"; propuestas: Propuesta[] }
+  | { accion: "aplicar"; propuestas: Propuesta[]; compra?: boolean }
   | { accion: "foto"; foto_url: string; texto?: string }
+  | { accion: "inventario"; fotos: string[] }
   | { accion: "nevera"; deseo?: string }
   | { accion: "receta"; texto: string }
   | { accion: "importar"; texto: string }
@@ -634,7 +716,15 @@ export type PeticionCocina =
   | { accion: "resumen"; lunes: string };
 
 export type RespuestaCocina =
-  | { ok: true; recetas?: RecetaNueva[]; receta?: Receta; rellenados?: number; batch?: SesionBatch; resumen?: ResumenSemana; propuestas?: Propuesta[] }
+  | {
+      ok: true; recetas?: RecetaNueva[]; receta?: Receta; rellenados?: number; batch?: SesionBatch; resumen?: ResumenSemana; propuestas?: Propuesta[];
+      /** Lo que la IA ha visto en las fotos de la nevera. */
+      inventario?: ProductoInventario[];
+      /** Lo que caduca en tres días y el menú propuesto no usa. */
+      sinUsar?: string[];
+      /** La compra que ha dejado preparada al guardar el menú. */
+      compra?: CompraDelMenu;
+    }
   | { ok: false; error: string };
 
 export async function pedirACocina(p: PeticionCocina, quien: string): Promise<RespuestaCocina> {
