@@ -7,8 +7,9 @@
 //
 // Elige el qué, no rellena una plantilla. Por eso devuelve un
 // JSON con hueco para una foto vuestra y para un empujón a la
-// pantalla que toque: unos días saldrá un recuerdo, otros un
-// barrio que nadie ha valorado, otros la cuenta del mes.
+// pantalla que toque: unos días saldrá la cena y los turnos,
+// otros lo que caduca en la nevera, otros un recuerdo o la cuenta
+// del mes.
 //
 // Una al día y se guarda. Le pasamos también lo que dijo los
 // días anteriores, que es lo único que impide que acabe
@@ -18,18 +19,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { supabase } from "@/lib/supabase";
-import { cargarDatos, construirContexto, diasDesde, type DatosEtapa } from "@/lib/barcelona/contexto";
-import { rankear } from "@/lib/barcelona/compat";
+import { cargarDatos, construirContexto, type DatosEtapa } from "@/lib/barcelona/contexto";
 import { urlEsVideo } from "@/lib/upload";
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
 
 /**
  * A dónde puede mandaros: solo lo que está en el panel.
- * La vivienda se quitó de ahí, así que tampoco os manda allí.
+ * Barrios y vivienda se quitaron en diciembre de 2026.
  */
 const SECCIONES = [
-  "agenda", "historia", "barrios", "gastos", "mapa",
+  "super", "trabajo", "gastos", "agenda", "historia", "mapa",
   "contactos", "nuestra-barcelona",
 ] as const;
 type Seccion = (typeof SECCIONES)[number];
@@ -42,16 +42,16 @@ export interface TarjetaOlmo {
 
 const SISTEMA = `Eres OLMO, el guía de Alejandro y Rut en su Proyecto Barcelona.
 
-Esto no es una conversación: es la tarjeta que ven nada más abrir la app, antes de pedirte nada. Tú eliges qué contarles hoy.
+Ya viven en Barcelona: trabajan, cocinan en casa y van conociendo la ciudad. Esto no es una conversación: es la tarjeta que ven nada más abrir la app, antes de pedirte nada. Tú eliges qué contarles hoy, y tiene que servirles para el día de hoy.
 
 QUÉ CONTAR
-Mira todo lo que tienen guardado y quédate con UNA sola cosa, la que hoy tenga más valor. Algunas que suelen tenerlo:
-- Un recuerdo que hace justo una semana, un mes o un año (si cuadra la fecha, díselo y enseña la foto).
-- Un barrio que han pisado varias veces y ninguno de los dos ha valorado.
-- Una diferencia real entre lo que opina cada uno, cuando dice algo interesante de ellos.
+Mira todo lo que tienen guardado y quédate con lo que hoy tenga más valor (una cosa, o dos si van juntas). Por orden de lo que suele servir más:
+- El día de hoy: quién trabaja y hasta qué hora, qué cenan, y si a los dos les coincide la tarde libre.
+- Algo de la nevera que caduca hoy o mañana y cómo aprovecharlo (mejor si encaja con el menú).
+- Que no tienen la cena decidida, o que el menú de los próximos días está vacío.
 - Cómo va el dinero, si hay algo que llame la atención: el bote bajo, un mes disparado, uno que va muy por delante.
-- La mudanza acercándose con cosas sin cerrar.
-- Un hueco en la agenda que podrían aprovechar.
+- Un recuerdo que hace justo una semana, un mes o un año (si cuadra la fecha, díselo y enseña la foto).
+- Un hueco en la agenda que podrían aprovechar, cuando los dos libran.
 
 CÓMO ESCRIBIRLO
 - Dos o tres frases. Nunca más. Se lee de un vistazo, de pie en el metro.
@@ -67,13 +67,13 @@ REGLAS DURAS
 2. Si no tienen casi nada guardado, dilo con naturalidad y propón algo pequeño por donde empezar.
 3. No repitas lo que ya dijiste los días anteriores: te paso esos textos justo para eso. Busca otro ángulo.
 4. Las cifras de dinero cópialas tal cual del contexto. No rehagas las cuentas.
-5. Ni una palabra de pisos ni de la búsqueda de vivienda: eso lo tienen apartado. Aquí no toca.
+5. Ni una palabra de pisos, mudanza, cuentas atrás para llegar ni de valorar barrios: eso ya pasó.
 
 EL JSON
 - "texto": lo que les dices.
 - "foto": el número de la lista, solo si de verdad viene a cuento enseñarla. Si no, null. No fuerces una foto para adornar. Si el número que eliges lleva [VÍDEO], habla de él como vídeo, no como foto.
 - "seccion": a dónde llevarlos si tu mensaje pide ir a algún sitio. Si no, null.
-- "etiqueta": el texto del botón, cortísimo y en imperativo ("Valorar Sants", "Ver los gastos"). null si no hay sección.`;
+- "etiqueta": el texto del botón, cortísimo y en imperativo ("Ver el menú", "Ver los gastos"). null si no hay sección.`;
 
 const ESQUEMA = {
   type: "object",
@@ -132,35 +132,20 @@ function fotosElegibles(d: DatosEtapa): FotoElegible[] {
 // listo, pero es verdad y sale siempre.
 
 function tarjetaLocal(d: DatosEtapa): TarjetaOlmo {
-  const valBarrios = d.valoraciones.filter((v) => v.entidad_tipo === "barrio");
-  const sinValorar = d.barrios.filter((b) => !valBarrios.some((v) => v.entidad_id === b.id));
-  const faltan = diasDesde(d.etapa.fecha_mudanza);
+  const { hoy, menu, caduca } = d.diaADia;
+  const cena = menu.find((m) => m.fecha === hoy && m.momento === "cena");
+  const urge = caduca.filter((c) => c.caduca <= hoy);
 
-  if (sinValorar.length > 0) {
-    const nombres = sinValorar.slice(0, 3).map((b) => b.nombre).join(", ");
-    return {
-      texto: `Tenéis ${sinValorar.length} barrios sin valorar todavía: ${nombres}${sinValorar.length > 3 ? "…" : ""}. Sin vuestra nota no salen en la comparativa.`,
-      foto: null,
-      accion: { seccion: "barrios", etiqueta: "Valorarlos" },
-    };
+  if (cena || urge.length > 0) {
+    const partes: string[] = [];
+    if (cena) partes.push(`Esta noche toca ${cena.plato}.`);
+    if (urge.length > 0) partes.push(`Ojo, que caduca hoy: ${urge.slice(0, 3).map((c) => c.nombre).join(", ")}.`);
+    return { texto: partes.join(" "), foto: null, accion: { seccion: "super", etiqueta: "Ver el menú" } };
   }
-
-  if (faltan !== null && faltan < 0) {
-    const mejor = rankear(d.barrios, valBarrios).find((r) => r.compat.porcentaje !== null);
-    return {
-      texto: `Quedan ${Math.abs(faltan)} días para la mudanza.${mejor ? ` De momento ${mejor.entidad.nombre} va ganando con un ${mejor.compat.porcentaje}%.` : ""}`,
-      foto: null,
-      accion: mejor ? { seccion: "barrios", etiqueta: "Ver los barrios" } : null,
-    };
-  }
-
-  const vividos = d.momentos.filter((m) => m.estado === "vivido").length;
   return {
-    texto: vividos > 0
-      ? `Lleváis ${vividos} ${vividos === 1 ? "momento guardado" : "momentos guardados"} de esta etapa.`
-      : "Todavía no habéis guardado nada. Empezad por un momento o valorando un barrio.",
+    texto: "Hoy no tenéis la cena decidida. Entrad en el súper y la IA os propone algo con lo que hay en casa.",
     foto: null,
-    accion: { seccion: "historia", etiqueta: "Ver la historia" },
+    accion: { seccion: "super", etiqueta: "Decidir la cena" },
   };
 }
 

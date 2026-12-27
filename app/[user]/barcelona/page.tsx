@@ -4,18 +4,22 @@ import { useState, useEffect, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { useUserStore, UserName } from "@/store/userStore";
-import { BCN, TIPO_MOMENTO, pintarMomento } from "@/lib/barcelona/types";
-import type { Etapa, Barrio, Momento, Valoracion, Contacto } from "@/lib/barcelona/types";
-import { rankear } from "@/lib/barcelona/compat";
+import { BCN, pintarMomento } from "@/lib/barcelona/types";
+import type { Etapa, Momento } from "@/lib/barcelona/types";
 import {
   getEtapaActiva, getSnapshot, diasEnCiudad, formatFechaCorta, nombreDia, hoyISO,
 } from "@/lib/barcelona/queries";
+import { supabase } from "@/lib/supabase";
+import { hoyMadrid, sumarDias, textoTramos, type Turno } from "@/lib/barcelona/trabajo";
+import { getGastos, gastadoEsteMes, eurosCorto } from "@/lib/barcelona/gastos";
 import { Fondo, HojaFondos } from "@/components/barcelona/Fondo";
 import { Asistente } from "@/components/barcelona/Asistente";
 
 /* ═══════════════════════════════════════════════════════════
-   Proyecto Barcelona — el índice del capítulo.
-   Un vistazo y sabes dónde estás. Nada más.
+   Proyecto Barcelona — el día a día y los recuerdos.
+   Arriba, lo de hoy (cena, turnos, gasto del mes); debajo,
+   las piezas que se usan. Barrios, vivienda y el copiloto
+   suelto se quitaron en diciembre de 2026: ya viven allí.
    ═══════════════════════════════════════════════════════════ */
 
 interface Fila {
@@ -28,26 +32,20 @@ interface Fila {
 
 const SECCIONES: { titulo: string; filas: Fila[] }[] = [
   {
-    titulo: "El viaje",
+    titulo: "El día a día",
     filas: [
-      { id: "agenda",   titulo: "Calendario",      sub: "Día a día, lo que hay planeado", icon: "📅", color: BCN.mar },
-      { id: "trabajo",  titulo: "Trabajo",         sub: "Los horarios de los dos y las ventas", icon: "💼", color: BCN.noche },
-      { id: "super",    titulo: "Supermercado",    sub: "Menú sano, compra y recetas",          icon: "🥗", color: BCN.oliva },
-      { id: "historia", titulo: "Nuestra historia", sub: "Lo que ya habéis vivido",        icon: "📖", color: BCN.teja },
+      { id: "super",    titulo: "Supermercado", sub: "Menú, nevera, compra y recetas",       icon: "🥗", color: BCN.oliva },
+      { id: "trabajo",  titulo: "Trabajo",      sub: "Los horarios de los dos y las ventas", icon: "💼", color: BCN.noche },
+      { id: "gastos",   titulo: "Gastos",       sub: "El bote y quién pone qué",             icon: "💶", color: BCN.sol },
+      { id: "agenda",   titulo: "Calendario",   sub: "Planes y citas",                       icon: "📅", color: BCN.mar },
     ],
   },
   {
-    titulo: "Decidir",
+    titulo: "Recuerdos",
     filas: [
-      { id: "barrios",  titulo: "Barrios",  sub: "Valorados por los dos",     icon: "🌆", color: BCN.sol },
-      { id: "gastos",   titulo: "Gastos",   sub: "El bote y quién pone qué",  icon: "💶", color: BCN.oliva },
-    ],
-  },
-  {
-    titulo: "Recordar",
-    filas: [
-      { id: "mapa",         titulo: "Mapa",         sub: "Vuestra Barcelona sobre el plano", icon: "🗺️", color: BCN.marClaro },
-      { id: "contactos",    titulo: "Contactos",    sub: "Quién os ayudó",             icon: "📇", color: BCN.humo },
+      { id: "historia",  titulo: "Nuestra historia", sub: "Lo que ya habéis vivido",          icon: "📖", color: BCN.teja },
+      { id: "mapa",      titulo: "Mapa",             sub: "Vuestra Barcelona sobre el plano", icon: "🗺️", color: BCN.marClaro },
+      { id: "contactos", titulo: "Contactos",        sub: "Gente que os ha ayudado",          icon: "📇", color: BCN.humo },
     ],
   },
 ];
@@ -59,10 +57,7 @@ export default function BarcelonaPage() {
   const user = params.user as UserName;
 
   const [etapa, setEtapa] = useState<Etapa | null>(null);
-  const [barrios, setBarrios] = useState<Barrio[]>([]);
   const [momentos, setMomentos] = useState<Momento[]>([]);
-  const [valoraciones, setValoraciones] = useState<Valoracion[]>([]);
-  const [contactos, setContactos] = useState<Contacto[]>([]);
   const [cargando, setCargando] = useState(true);
   const [sinEtapa, setSinEtapa] = useState(false);
   const [eligiendoFoto, setEligiendoFoto] = useState(false);
@@ -78,10 +73,7 @@ export default function BarcelonaPage() {
     if (!e) { setSinEtapa(true); setCargando(false); return; }
     const snap = await getSnapshot(e);
     setEtapa(snap.etapa);
-    setBarrios(snap.barrios);
     setMomentos(snap.momentos);
-    setValoraciones(snap.valoraciones);
-    setContactos(snap.contactos);
     setCargando(false);
   }, []);
 
@@ -89,13 +81,9 @@ export default function BarcelonaPage() {
 
   const dias = etapa ? diasEnCiudad(etapa.fecha_llegada) : null;
   const hoy = hoyISO();
-  const vividos = momentos.filter((m) => m.estado === "vivido");
   const proximos = momentos
     .filter((m) => m.estado === "previsto" && m.fecha >= hoy)
     .sort((a, b) => (a.fecha + (a.hora ?? "")).localeCompare(b.fecha + (b.hora ?? "")));
-
-  const ranking = rankear(barrios, valoraciones.filter((v) => v.entidad_tipo === "barrio"));
-  const mejorBarrio = ranking.find((r) => r.compat.porcentaje !== null);
 
   const ir = (id: string) => router.push(`/${user}/barcelona/${id}`);
 
@@ -122,21 +110,12 @@ export default function BarcelonaPage() {
             <SinEtapa />
           ) : (
             <>
-              {/* Lo próximo */}
-              {proximos.length > 0 && (
-                <Proximo momento={proximos[0]} onClick={() => ir("agenda")} />
-              )}
+              {/* Lo de hoy */}
+              {!cargando && etapa && <Hoy etapaId={etapa.id} ir={ir} />}
 
-              {/* Pulso */}
-              {!cargando && (
-                <Pulso
-                  momentos={vividos.length}
-                  barrios={ranking.filter((r) => r.compat.porcentaje !== null).length}
-                  contactos={contactos.length}
-                  mejorBarrio={mejorBarrio?.entidad.nombre ?? null}
-                  mejorPct={mejorBarrio?.compat.porcentaje ?? null}
-                  onBarrios={() => ir("barrios")}
-                />
+              {/* Lo próximo de la agenda, solo si es de esta semana */}
+              {proximos.length > 0 && proximos[0].fecha <= sumarDias(hoy, 7) && (
+                <Proximo momento={proximos[0]} onClick={() => ir("agenda")} />
               )}
 
               {/* Secciones */}
@@ -235,12 +214,8 @@ function Cabecera({ etapa, etapaId, versionFoto, dias, onBack, onAjustes, onFoto
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }}
             style={{ marginTop: 10, display: "flex", alignItems: "baseline", gap: 8 }}
           >
-            {dias === null ? null : dias < 0 ? (
-              <>
-                <span style={numeroGrande}>{Math.abs(dias)}</span>
-                <span style={numeroTexto}>{Math.abs(dias) === 1 ? "día para llegar" : "días para llegar"}</span>
-              </>
-            ) : dias === 0 ? (
+            {/* Ya viven allí: nunca una cuenta atrás */}
+            {dias === null || dias < 0 ? null : dias === 0 ? (
               <span style={{ ...numeroTexto, fontSize: 17 }}>Hoy empieza todo</span>
             ) : (
               <>
@@ -298,53 +273,97 @@ function Proximo({ momento, onClick }: { momento: Momento; onClick: () => void }
   );
 }
 
-/* ─── Pulso ────────────────────────────────────────────────── */
+/* ─── Hoy ──────────────────────────────────────────────────── */
+//
+// Lo que se mira cada día, a un toque: qué se cena, quién trabaja
+// y cuánto lleváis gastado este mes. Cada casilla lleva a su sitio.
 
-function Pulso({ momentos, barrios, contactos, mejorBarrio, mejorPct, onBarrios }: {
-  momentos: number; barrios: number; contactos: number;
-  mejorBarrio: string | null; mejorPct: number | null; onBarrios: () => void;
-}) {
-  const datos = [
-    { n: momentos,  label: momentos === 1 ? "momento" : "momentos" },
-    { n: barrios,   label: barrios === 1 ? "barrio" : "barrios" },
-    { n: contactos, label: contactos === 1 ? "contacto" : "contactos" },
-  ];
+interface DatosHoy {
+  cena: string | null;
+  turnos: { quien: string; texto: string }[];
+  gastado: number;
+}
+
+const PERSONAS_HOY = [
+  { id: "alejandro", corto: "Ale" },
+  { id: "rut", corto: "Rut" },
+] as const;
+
+function textoTurno(t: Turno | undefined): string {
+  if (!t) return "—";
+  if (t.tipo === "trabajo") return textoTramos(t.tramos) || "trabaja";
+  if (t.tipo === "libre") return "libra";
+  return t.tipo;
+}
+
+async function cargarHoy(etapaId: string): Promise<DatosHoy> {
+  const hoy = hoyMadrid();
+  const [plan, turnos, gastos] = await Promise.all([
+    supabase.from("super_plan").select("receta_id, texto").eq("fecha", hoy).eq("momento", "cena").maybeSingle(),
+    supabase.from("trabajo_turnos").select("*").eq("fecha", hoy),
+    getGastos(etapaId),
+  ]);
+  let cena: string | null = plan.data?.texto ?? null;
+  if (plan.data?.receta_id) {
+    const { data } = await supabase.from("super_recetas").select("nombre").eq("id", plan.data.receta_id).maybeSingle();
+    cena = data?.nombre ?? cena;
+  }
+  const lista = (turnos.data ?? []) as Turno[];
+  return {
+    cena,
+    turnos: PERSONAS_HOY.map((p) => ({ quien: p.corto, texto: textoTurno(lista.find((t) => t.user_name === p.id)) })),
+    gastado: gastadoEsteMes(gastos),
+  };
+}
+
+function Hoy({ etapaId, ir }: { etapaId: string; ir: (id: string) => void }) {
+  const [datos, setDatos] = useState<DatosHoy | null>(null);
+
+  useEffect(() => {
+    let vivo = true;
+    cargarHoy(etapaId).then((d) => { if (vivo) setDatos(d); }).catch(() => { /* sin datos: no se pinta */ });
+    return () => { vivo = false; };
+  }, [etapaId]);
+
+  if (!datos) return <div style={{ height: 92, marginTop: 10, borderRadius: 16, background: BCN.arenaOsc, opacity: 0.45 }} />;
+
+  const casilla: React.CSSProperties = {
+    flex: 1, minWidth: 0, background: "white", borderRadius: 14, cursor: "pointer", textAlign: "left",
+    border: `1px solid ${BCN.arenaOsc}`, padding: "11px 12px",
+  };
+  const titulo: React.CSSProperties = { fontSize: 10, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.1em", margin: 0 };
+  const valor: React.CSSProperties = { fontSize: 13.5, fontWeight: 600, color: BCN.tinta, margin: "5px 0 0", lineHeight: 1.3 };
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.12 }}
-      style={{ marginTop: 10 }}
-    >
-      <div style={{ display: "flex", gap: 7 }}>
-        {datos.map((d) => (
-          <div key={d.label} style={{
-            flex: 1, background: "white", borderRadius: 13,
-            border: `1px solid ${BCN.arenaOsc}`, padding: "10px 5px", textAlign: "center",
-          }}>
-            <p style={{ fontFamily: "Georgia, serif", fontSize: 20, color: d.n > 0 ? BCN.teja : BCN.arenaOsc, margin: 0, lineHeight: 1 }}>
-              {d.n}
-            </p>
-            <p style={{ fontSize: 9.5, color: BCN.humo, margin: "4px 0 0" }}>{d.label}</p>
-          </div>
-        ))}
-      </div>
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 7 }}>
+      <button onClick={() => ir("super")} style={{ ...casilla, display: "flex", alignItems: "center", gap: 12 }}>
+        <span style={{ fontSize: 22 }}>{datos.cena ? "🌙" : "🍽️"}</span>
+        <span style={{ minWidth: 0, flex: 1 }}>
+          <p style={{ ...titulo, color: BCN.oliva }}>Esta noche</p>
+          <p style={{ ...valor, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {datos.cena ?? "Sin decidir · que os proponga la IA"}
+          </p>
+        </span>
+        <span style={{ color: BCN.humo, fontSize: 19 }}>›</span>
+      </button>
 
-      {mejorBarrio && mejorPct !== null && (
-        <button onClick={onBarrios}
-          style={{
-            width: "100%", marginTop: 7, padding: "10px 14px", borderRadius: 13,
-            background: `${BCN.teja}0E`, border: `1px solid ${BCN.teja}26`,
-            cursor: "pointer", display: "flex", alignItems: "center", gap: 8, textAlign: "left",
-          }}>
-          <span style={{ fontSize: 14 }}>❤️</span>
-          <span style={{ fontSize: 13, color: BCN.tinta }}>
-            <strong style={{ fontWeight: 700 }}>{mejorBarrio}</strong> va ganando
-          </span>
-          <span style={{ marginLeft: "auto", fontFamily: "Georgia, serif", fontSize: 15, color: BCN.teja }}>
-            {mejorPct}%
-          </span>
+      <div style={{ display: "flex", gap: 7 }}>
+        <button onClick={() => ir("trabajo")} style={casilla}>
+          <p style={{ ...titulo, color: BCN.noche }}>💼 Hoy</p>
+          {datos.turnos.map((t) => (
+            <p key={t.quien} style={{ ...valor, fontSize: 12.5, margin: "4px 0 0" }}>
+              <span style={{ color: BCN.humo, fontWeight: 500 }}>{t.quien}</span> {t.texto}
+            </p>
+          ))}
         </button>
-      )}
+        <button onClick={() => ir("gastos")} style={casilla}>
+          <p style={{ ...titulo, color: BCN.sol }}>💶 Este mes</p>
+          <p style={{ fontFamily: "Georgia, serif", fontSize: 24, color: BCN.tinta, margin: "6px 0 0", lineHeight: 1 }}>
+            {eurosCorto(datos.gastado)}
+          </p>
+          <p style={{ fontSize: 10.5, color: BCN.humo, margin: "4px 0 0" }}>gastado entre los dos</p>
+        </button>
+      </div>
     </motion.div>
   );
 }

@@ -80,7 +80,9 @@ export default function SuperPage() {
   // La última pestaña se recuerda en este móvil
   useEffect(() => {
     try {
-      const guardada = localStorage.getItem(CLAVE_PESTANA) as Pestana | null;
+      // Un aviso puede abrir una pestaña concreta: ?tab=menu
+      const pedida = new URLSearchParams(window.location.search).get("tab") as Pestana | null;
+      const guardada = pedida ?? (localStorage.getItem(CLAVE_PESTANA) as Pestana | null);
       if (guardada && PESTANAS.some((p) => p.valor === guardada)) setPestana(guardada);
     } catch { /* sin almacenamiento: se queda en Hoy */ }
   }, []);

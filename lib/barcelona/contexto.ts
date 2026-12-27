@@ -2,11 +2,14 @@
 // R&A — Proyecto Barcelona · Contexto para la IA
 // Convierte el estado de la etapa en texto compacto.
 // Lo comparten el resumen del hub, el semanal, la narrativa
-// y el copiloto.
+// y el asistente. Desde diciembre 2026 lleva también el día a
+// día (turnos, menú, nevera), que es lo que de verdad se usa.
 // ============================================================
 
 import { supabase } from "../supabase";
-import { rankear, calcularCompatibilidad } from "./compat";
+import { calcularCompatibilidad } from "./compat";
+import { hoyMadrid, sumarDias, textoTramos } from "./trabajo";
+import type { Turno } from "./trabajo";
 import { TIPO_MOMENTO, TIPO_CONTACTO } from "./types";
 import type { Etapa, Barrio, Momento, Piso, Valoracion, Contacto } from "./types";
 import {
@@ -24,11 +27,84 @@ export interface DatosEtapa {
   gastos: Gasto[];
   botes: Bote[];
   fijos: GastoFijo[];
+  diaADia: DiaADia;
+}
+
+/** Lo de casa y el trabajo de los próximos días. */
+export interface DiaADia {
+  hoy: string;
+  turnos: Turno[];
+  menu: { fecha: string; momento: string; plato: string; hecho: boolean }[];
+  caduca: { nombre: string; caduca: string; ubicacion: string }[];
+  porComprar: string[];
+}
+
+async function cargarDiaADia(): Promise<DiaADia> {
+  const hoy = hoyMadrid();
+  const semana = sumarDias(hoy, 6);
+  const [turnos, plan, nevera, lista] = await Promise.all([
+    supabase.from("trabajo_turnos").select("*").gte("fecha", hoy).lte("fecha", semana).order("fecha"),
+    supabase.from("super_plan").select("fecha, momento, receta_id, texto, hecho").gte("fecha", hoy).lte("fecha", sumarDias(hoy, 2)).order("fecha"),
+    supabase.from("super_nevera").select("nombre, caduca, ubicacion").not("caduca", "is", null).lte("caduca", sumarDias(hoy, 3)),
+    supabase.from("super_lista").select("nombre").eq("comprado", false).limit(40),
+  ]);
+  const filas = (plan.data ?? []) as { fecha: string; momento: string; receta_id: string | null; texto: string | null; hecho: boolean }[];
+  const ids = [...new Set(filas.map((f) => f.receta_id).filter((x): x is string => !!x))];
+  const { data: recetas } = ids.length
+    ? await supabase.from("super_recetas").select("id, nombre").in("id", ids)
+    : { data: [] as { id: string; nombre: string }[] };
+  const nombre = new Map((recetas ?? []).map((r) => [r.id, r.nombre as string]));
+  return {
+    hoy,
+    turnos: (turnos.data ?? []) as Turno[],
+    menu: filas
+      .map((f) => ({ fecha: f.fecha, momento: f.momento, plato: (f.receta_id && nombre.get(f.receta_id)) || f.texto || "", hecho: f.hecho }))
+      .filter((f) => f.plato),
+    caduca: ((nevera.data ?? []) as { nombre: string; caduca: string; ubicacion: string }[])
+      .filter((n) => n.ubicacion !== "congelador")
+      .sort((a, b) => a.caduca.localeCompare(b.caduca)),
+    porComprar: ((lista.data ?? []) as { nombre: string }[]).map((l) => l.nombre),
+  };
+}
+
+const DIA = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const diaSemana = (iso: string) => DIA[new Date(iso + "T12:00:00").getDay()];
+
+function textoDiaADia(x: DiaADia): string[] {
+  const p: string[] = [];
+  const manana = sumarDias(x.hoy, 1);
+  const cuando = (f: string) => (f === x.hoy ? "hoy" : f === manana ? "mañana" : `el ${diaSemana(f)} ${f.slice(8)}`);
+
+  p.push("\nTRABAJO (próximos 7 días):");
+  for (const persona of ["alejandro", "rut"] as const) {
+    const suyos = x.turnos.filter((t) => t.user_name === persona);
+    const quien = persona === "alejandro" ? "Alejandro" : "Rut";
+    if (suyos.length === 0) { p.push(`- ${quien}: sin turnos apuntados.`); continue; }
+    p.push(`- ${quien}: ` + suyos.map((t) =>
+      `${cuando(t.fecha)} ${t.tipo === "trabajo" ? textoTramos(t.tramos) || "trabaja" : t.tipo}${t.nota ? ` (${t.nota})` : ""}`).join(" · "));
+  }
+
+  if (x.menu.length > 0) {
+    p.push("\nMENÚ:");
+    for (const m of x.menu) p.push(`- ${cuando(m.fecha)}, ${m.momento}: ${m.plato}${m.hecho ? " (hecho)" : ""}`);
+  } else {
+    p.push("\nMENÚ: no hay nada planificado para estos días.");
+  }
+  const cenaHoy = x.menu.find((m) => m.fecha === x.hoy && m.momento === "cena");
+  if (!cenaHoy) p.push("- Hoy no tienen la cena decidida.");
+
+  if (x.caduca.length > 0) {
+    p.push(`\nEN CASA, CADUCA PRONTO: ${x.caduca.slice(0, 10).map((c) => `${c.nombre} (${c.caduca < x.hoy ? "ya caducado" : cuando(c.caduca)})`).join(", ")}`);
+  }
+  if (x.porComprar.length > 0) {
+    p.push(`LISTA DE LA COMPRA (${x.porComprar.length}): ${x.porComprar.slice(0, 15).join(", ")}`);
+  }
+  return p;
 }
 
 /** Carga todo el estado de una etapa en paralelo (uso servidor). */
 export async function cargarDatos(etapaId: string): Promise<DatosEtapa | null> {
-  const [etapa, barrios, momentos, pisos, valoraciones, contactos, gastos, botes, fijos] =
+  const [etapa, barrios, momentos, pisos, valoraciones, contactos, gastos, botes, fijos, diaADia] =
     await Promise.all([
       supabase.from("bcn_etapas").select("*").eq("id", etapaId).maybeSingle(),
       supabase.from("bcn_barrios").select("*").eq("etapa_id", etapaId).order("orden"),
@@ -39,6 +115,7 @@ export async function cargarDatos(etapaId: string): Promise<DatosEtapa | null> {
       supabase.from("bcn_gastos").select("*").eq("etapa_id", etapaId).order("fecha", { ascending: false }),
       supabase.from("bcn_botes").select("*").eq("etapa_id", etapaId).eq("archivado", false).order("orden"),
       supabase.from("bcn_gastos_fijos").select("*").eq("etapa_id", etapaId).order("dia"),
+      cargarDiaADia(),
     ]);
 
   if (!etapa.data) return null;
@@ -53,6 +130,7 @@ export async function cargarDatos(etapaId: string): Promise<DatosEtapa | null> {
     gastos: (gastos.data ?? []) as Gasto[],
     botes: (botes.data ?? []) as Bote[],
     fijos: (fijos.data ?? []) as GastoFijo[],
+    diaADia,
   };
 }
 
@@ -75,7 +153,7 @@ export function construirContexto(
   omitir: { pisos?: boolean } = {}
 ): string {
   const completo = detalle === "completo";
-  const hoy = new Date().toISOString().slice(0, 10);
+  const hoy = d.diaADia.hoy;
   const dias = diasDesde(d.etapa.fecha_llegada);
 
   const vividos = d.momentos.filter((m) => m.estado === "vivido");
@@ -83,37 +161,16 @@ export function construirContexto(
 
   const p: string[] = [];
 
-  p.push(`FECHA DE HOY: ${hoy}`);
+  // Ya viven allí: nada de cuentas atrás ni de mudanza. Los barrios
+  // tampoco entran: se eligió piso y dejaron de servir.
+  p.push(`FECHA DE HOY: ${hoy} (${diaSemana(hoy)})`);
   p.push(
-    dias === null
-      ? `ETAPA: ${d.etapa.nombre}`
-      : dias < 0
-      ? `ETAPA: ${d.etapa.nombre}. Todavía no han llegado — faltan ${Math.abs(dias)} días (llegada el ${d.etapa.fecha_llegada}).`
+    dias === null || dias < 0
+      ? `ETAPA: ${d.etapa.nombre}. Viven en ${d.etapa.ciudad}.`
       : `ETAPA: ${d.etapa.nombre}. Llevan ${dias} días en ${d.etapa.ciudad} (llegaron el ${d.etapa.fecha_llegada}).`
   );
-  if (d.etapa.fecha_mudanza) p.push(`MUDANZA PREVISTA: ${d.etapa.fecha_mudanza}`);
 
-  // ── Barrios ──
-  const valBarrios = d.valoraciones.filter((v) => v.entidad_tipo === "barrio");
-  const ranking = rankear(d.barrios, valBarrios).filter((r) => r.compat.porcentaje !== null);
-
-  if (ranking.length > 0) {
-    p.push("\nBARRIOS VALORADOS (por compatibilidad R&A):");
-    for (const { entidad, compat } of ranking.slice(0, completo ? 20 : 8)) {
-      const ejes = compat.ejes
-        .filter((e) => e.ale !== null && e.rut !== null)
-        .map((e) => `${e.label} A${e.ale}/R${e.rut}`)
-        .join(", ");
-      p.push(`- ${entidad.nombre}: ${compat.porcentaje}% (${compat.estado}). ${ejes}`);
-      if (compat.notaAle) p.push(`  Nota de Alejandro: "${compat.notaAle}"`);
-      if (compat.notaRut) p.push(`  Nota de Rut: "${compat.notaRut}"`);
-    }
-  }
-
-  const sinValorar = d.barrios.filter((b) => !valBarrios.some((v) => v.entidad_id === b.id));
-  if (sinValorar.length > 0) {
-    p.push(`BARRIOS AÚN SIN VALORAR: ${sinValorar.map((b) => b.nombre).join(", ")}`);
-  }
+  p.push(...textoDiaADia(d.diaADia));
 
   // ── Historia ──
   if (vividos.length > 0) {

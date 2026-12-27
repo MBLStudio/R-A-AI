@@ -67,10 +67,6 @@ export default function AjustesPage() {
             <input type="date" value={llegada} onChange={(e) => setLlegada(e.target.value)} style={estiloInput} />
           </Campo>
 
-          <Campo label="Mudanza prevista">
-            <input type="date" value={mudanza} onChange={(e) => setMudanza(e.target.value)} style={estiloInput} />
-          </Campo>
-
           <Boton onClick={guardar} disabled={guardando} color={guardado ? BCN.oliva : BCN.tinta}>
             {guardando ? "Guardando…" : guardado ? "✓ Guardado" : "Guardar cambios"}
           </Boton>

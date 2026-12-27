@@ -61,30 +61,6 @@ function componer(tipo: string, quien: string, que: string, extra: string, desti
         url: `${base}/historia`,
       };
 
-    case "valoracion_barrio":
-      return {
-        title: `${quien} ha valorado ${que} 🌆`,
-        body: "¿Y a ti qué te pareció?",
-        tag: "bcn-valora-barrio",
-        url: `${base}/barrios`,
-      };
-
-    case "valoracion_piso":
-      return {
-        title: `${quien} ha valorado un piso 🏠`,
-        body: que ? `«${que}». Falta lo que opines tú.` : "Falta lo que opines tú.",
-        tag: "bcn-valora-piso",
-        url: `${base}/vivienda`,
-      };
-
-    case "barrio":
-      return {
-        title: `${quien} quiere mirar ${que} 🗺️`,
-        body: "Lo ha añadido a los sitios. Míralo y lo valoráis.",
-        tag: "bcn-barrio",
-        url: `${base}/barrios`,
-      };
-
     case "gasto":
       return {
         title: `${quien} ha apuntado un gasto 🧾`,
@@ -107,14 +83,6 @@ function componer(tipo: string, quien: string, que: string, extra: string, desti
         body: que ? `${que}. Por si te hace falta.` : "Por si te hace falta.",
         tag: "bcn-contacto",
         url: `${base}/contactos`,
-      };
-
-    case "piso":
-      return {
-        title: `${quien} ha guardado un piso 🏠`,
-        body: `${que}${extra ? ` · ${extra}` : ""}. ¿Qué te parece?`,
-        tag: "bcn-piso",
-        url: `${base}/vivienda`,
       };
 
     default:

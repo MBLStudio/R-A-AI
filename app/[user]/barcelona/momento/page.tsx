@@ -16,7 +16,7 @@ import { Pantalla, Campo, estiloInput, Boton } from "@/components/barcelona/Shel
 
 /** Atajos para no teclear. No es una lista cerrada: se puede escribir lo que sea. */
 const ATAJOS: TipoMomento[] = [
-  "explorar", "restaurante", "visita_piso", "rooftop", "playa", "excursion", "cita", "mudanza",
+  "explorar", "restaurante", "rooftop", "playa", "excursion", "cita",
 ];
 
 export default function MomentoPage() {
@@ -267,7 +267,7 @@ export default function MomentoPage() {
         <input
           value={tipo}
           onChange={(e) => setTipo(e.target.value)}
-          placeholder="Escribid lo que sea: firma, mudanza, cena…"
+          placeholder="Escribid lo que sea: un paseo, una cena, un concierto…"
           style={estiloInput}
         />
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>

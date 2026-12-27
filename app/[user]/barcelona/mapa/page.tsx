@@ -5,16 +5,15 @@ import { useParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { motion, AnimatePresence } from "framer-motion";
 import { useUserStore, UserName } from "@/store/userStore";
-import { BCN, TIPO_MOMENTO, pintarMomento, type Barrio, type Momento, type Piso, type Valoracion } from "@/lib/barcelona/types";
+import { BCN, TIPO_MOMENTO, pintarMomento, type Barrio, type Momento, type Valoracion } from "@/lib/barcelona/types";
 import { rankear, colorCompat } from "@/lib/barcelona/compat";
-import { getEtapaActiva, getBarrios, getHistoria, getPisos, getValoraciones, formatFechaLarga } from "@/lib/barcelona/queries";
+import { getEtapaActiva, getBarrios, getHistoria, getValoraciones, formatFechaLarga } from "@/lib/barcelona/queries";
 import { Pantalla, Vacio } from "@/components/barcelona/Shell";
 
-type Capa = "barrios" | "pisos" | "recuerdos" | "lugares";
+type Capa = "barrios" | "recuerdos" | "lugares";
 
 const CAPAS: { id: Capa; label: string; icon: string; color: string }[] = [
   { id: "barrios",   label: "Barrios",   icon: "🌆", color: BCN.sol },
-  { id: "pisos",     label: "Pisos",     icon: "🏠", color: BCN.tejaOsc },
   { id: "recuerdos", label: "Recuerdos", icon: "📸", color: BCN.teja },
   { id: "lugares",   label: "Lugares",   icon: "🍽️", color: BCN.oliva },
 ];
@@ -41,10 +40,9 @@ export default function MapaPage() {
 
   const [barrios, setBarrios] = useState<Barrio[]>([]);
   const [momentos, setMomentos] = useState<Momento[]>([]);
-  const [pisos, setPisos] = useState<Piso[]>([]);
   const [valoraciones, setValoraciones] = useState<Valoracion[]>([]);
   const [cargando, setCargando] = useState(true);
-  const [activas, setActivas] = useState<Capa[]>(["barrios", "recuerdos", "pisos", "lugares"]);
+  const [activas, setActivas] = useState<Capa[]>(["recuerdos", "lugares"]);
   const [seleccion, setSeleccion] = useState<Punto | null>(null);
 
   useEffect(() => { if (user && user !== activeUser) setUser(user, user); }, [user, activeUser, setUser]);
@@ -52,10 +50,10 @@ export default function MapaPage() {
   const cargar = useCallback(async () => {
     const e = await getEtapaActiva();
     if (!e) { setCargando(false); return; }
-    const [b, m, p, v] = await Promise.all([
-      getBarrios(e.id), getHistoria(e.id), getPisos(e.id), getValoraciones(e.id, "barrio"),
+    const [b, m, v] = await Promise.all([
+      getBarrios(e.id), getHistoria(e.id), getValoraciones(e.id, "barrio"),
     ]);
-    setBarrios(b); setMomentos(m); setPisos(p); setValoraciones(v);
+    setBarrios(b); setMomentos(m); setValoraciones(v);
     setCargando(false);
   }, []);
 
@@ -77,16 +75,6 @@ export default function MapaPage() {
 
     const lista: Punto[] = [];
 
-    pisos.forEach((p, i) => {
-      const c = p.lat && p.lng ? { lat: p.lat, lng: p.lng } : anclar(p.barrio_id, i);
-      if (!c) return;
-      lista.push({
-        id: `piso-${p.id}`, ...c, icon: "🏠", color: BCN.tejaOsc, capa: "pisos",
-        titulo: p.titulo,
-        detalle: [p.precio ? `${p.precio}€/mes` : null, p.m2 ? `${p.m2} m²` : null, p.estado].filter(Boolean).join(" · "),
-      });
-    });
-
     momentos.forEach((m, i) => {
       const esLugar = ["restaurante", "rooftop", "playa", "excursion"].includes(m.tipo);
       const capa: Capa = esLugar ? "lugares" : "recuerdos";
@@ -101,7 +89,7 @@ export default function MapaPage() {
     });
 
     return lista;
-  }, [barrios, momentos, pisos]);
+  }, [barrios, momentos]);
 
   const visibles = puntos.filter((p) => activas.includes(p.capa));
   const conCoordenadas = barrios.filter((b) => b.lat && b.lng);

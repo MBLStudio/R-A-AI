@@ -32,7 +32,7 @@ function ahoraEnMadrid(): { hora: number; domingo: boolean } {
   };
 }
 
-type Aviso = { title: string; body: string; tag: string };
+type Aviso = { title: string; body: string; tag: string; tab: "hoy" | "menu" };
 
 async function enviar(persona: string, aviso: Aviso): Promise<number> {
   const { data: subs } = await supabase
@@ -41,7 +41,7 @@ async function enviar(persona: string, aviso: Aviso): Promise<number> {
     try {
       await webpush.sendNotification(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-        JSON.stringify({ ...aviso, url: `/${persona}/barcelona/super` })
+        JSON.stringify({ title: aviso.title, body: aviso.body, tag: aviso.tag, url: `/${persona}/barcelona/super?tab=${aviso.tab}` })
       );
     } catch (err) {
       const codigo = (err as { statusCode?: number })?.statusCode;
@@ -88,9 +88,10 @@ async function avisoDiario(hoy: string): Promise<Aviso> {
       title: "¿Qué cenáis hoy? 🍽️",
       body: `No hay cena apuntada. Entra y la IA os propone algo con lo que hay en casa.${descongelar}`,
       tag: "super-diario",
+      tab: "menu",
     };
   }
-  return { title: "Esta noche cenáis 🌙", body: `${nombreCena}.${descongelar}`, tag: "super-diario" };
+  return { title: "Esta noche cenáis 🌙", body: `${nombreCena}.${descongelar}`, tag: "super-diario", tab: "hoy" };
 }
 
 /** Domingo: si la semana que viene tiene huecos sin plato, a planificarla. */
@@ -108,6 +109,7 @@ async function avisoSemana(hoy: string): Promise<Aviso | null> {
       ? "La semana que viene está sin menú. En un minuto la IA os la propone con lo que hay en casa y deja hecha la compra."
       : `Quedan ${libres} ${libres === 1 ? "hueco" : "huecos"} sin plato la semana que viene. Un toque y la IA los rellena.`,
     tag: "super-semana",
+    tab: "menu",
   };
 }
 
