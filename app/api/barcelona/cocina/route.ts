@@ -562,7 +562,7 @@ async function prepararCompra(filas: Omit<Hueco, "id">[], quien: string): Promis
 }
 
 /** Guarda propuestas: crea las recetas nuevas, las pone en el menú y limpia lo sustituido. */
-async function aplicar(propuestas: Propuesta[], quien: string, conCompra = false): Promise<RespuestaCocina> {
+async function aplicar(propuestas: Propuesta[], quien: string, conCompra = false, conservar = false): Promise<RespuestaCocina> {
   const vistos = new Set<string>();
   const validas = (Array.isArray(propuestas) ? propuestas : [])
     .filter((p) => p && /^\d{4}-\d{2}-\d{2}$/.test(p.fecha) && (p.momento === "comida" || p.momento === "cena"))
@@ -621,7 +621,8 @@ async function aplicar(propuestas: Propuesta[], quien: string, conCompra = false
 
   // Las recetas sustituidas que puso la IA y nadie llegó a cocinar, valorar ni
   // marcar como fijas, fuera: así el recetario no se llena de platos que no quisisteis
-  const viejas = [...new Set(antes)].filter((id) => !filas.some((f) => f.receta_id === id));
+  // Con "conservar" (el 🔄 de un plato) no se borra aún: así se puede deshacer
+  const viejas = conservar ? [] : [...new Set(antes)].filter((id) => !filas.some((f) => f.receta_id === id));
   if (viejas.length) {
     const { data: siguen } = await supabase.from("super_plan").select("receta_id").in("receta_id", viejas);
     const usadas = new Set(((siguen ?? []) as { receta_id: string }[]).map((x) => x.receta_id));
@@ -638,11 +639,11 @@ async function aplicar(propuestas: Propuesta[], quien: string, conCompra = false
 }
 
 /** Proponer y guardar de una vez: para el 🔄 de un plato y para completar la compra. */
-async function plan(huecos: HuecoPedido[], deseo: string, quien: string): Promise<RespuestaCocina> {
+async function plan(huecos: HuecoPedido[], deseo: string, quien: string, conservar = false): Promise<RespuestaCocina> {
   const p = await proponer(huecos, deseo, []);
   if (!p.ok) return p;
   if (!p.propuestas.length) return { ok: false, error: "La IA no ha propuesto nada. Prueba otra vez." };
-  return aplicar(p.propuestas, quien);
+  return aplicar(p.propuestas, quien, false, conservar);
 }
 
 /* ─── un plato desde una foto ──────────────────────────────── */
@@ -1359,7 +1360,7 @@ export async function POST(req: NextRequest) {
 
   switch (p.accion) {
     case "plan":
-      respuesta = await plan(Array.isArray(p.huecos) ? p.huecos : [], String(p.deseo ?? "").slice(0, 500), quien);
+      respuesta = await plan(Array.isArray(p.huecos) ? p.huecos : [], String(p.deseo ?? "").slice(0, 500), quien, p.conservar === true);
       break;
     case "proponer": {
       const evitar = Array.isArray(p.evitar) ? p.evitar.map((x) => String(x).slice(0, 120)) : [];

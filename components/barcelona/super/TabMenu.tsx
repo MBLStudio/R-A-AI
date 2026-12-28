@@ -1,13 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { BCN } from "@/lib/barcelona/types";
 import {
   sumarDias, fechaCorta, fechaLarga, rangoSemana, diaCorto, numeroDia, getTurnos, textoTramos, type Turno,
 } from "@/lib/barcelona/trabajo";
 import {
-  MOMENTOS, VALORACION, getPlan, guardarHueco, vaciarHueco, marcarHecho, valorar, nutrientesDe, pedirACocina,
+  MOMENTOS, VALORACION, getPlan, guardarHueco, vaciarHueco, moverHueco, limpiarRecetaIA, marcarHecho, valorar, nutrientesDe, pedirACocina,
   type Hueco, type Momento, type Receta, type Valoracion,
 } from "@/lib/barcelona/super";
 import { Hoja, estiloInput } from "../Shell";
@@ -36,6 +36,9 @@ export function TabMenu({ hoy, quien, recetas, version, onCambio, abrirReceta }:
   // El plato que se está cambiando con 🔄, y si ha fallado
   const [cambiando, setCambiando] = useState<string | null>(null);
   const [fallo, setFallo] = useState<string | null>(null);
+  // Lo que había antes del último 🔄, para poder deshacerlo unos segundos
+  const [deshacer, setDeshacer] = useState<Hueco | null>(null);
+  const pendiente = useRef<{ anterior: Hueco; timer: ReturnType<typeof setTimeout> } | null>(null);
 
   const dias = semanaDe(lunes).dias;
   const domingo = dias[6];
@@ -65,13 +68,49 @@ export function TabMenu({ hoy, quien, recetas, version, onCambio, abrirReceta }:
 
   const recargar = () => { cargar(); onCambio(); };
 
+  /** Se acabó el tiempo de deshacer: la receta sustituida, si nadie la usó, fuera. */
+  const cerrarDeshacer = useCallback(() => {
+    const p = pendiente.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pendiente.current = null;
+    setDeshacer(null);
+    if (p.anterior.receta_id) limpiarRecetaIA(p.anterior.receta_id);
+  }, []);
+
+  // Al salir del menú, lo pendiente se cierra
+  useEffect(() => () => cerrarDeshacer(), [cerrarDeshacer]);
+
   /** 🔄 Otra idea para un plato, al momento y sin abrir nada. */
   const otra = async (fecha: string, momento: Momento) => {
+    cerrarDeshacer();
+    const anterior = hueco(fecha, momento);
     setCambiando(`${fecha}|${momento}`);
     setFallo(null);
-    const res = await pedirACocina({ accion: "plan", huecos: [{ fecha, momento }] }, quien);
+    const res = await pedirACocina({ accion: "plan", huecos: [{ fecha, momento }], conservar: true }, quien);
     setCambiando(null);
     if (!res.ok) return setFallo(res.error);
+    if (anterior && (anterior.receta_id || anterior.texto)) {
+      pendiente.current = { anterior, timer: setTimeout(cerrarDeshacer, 10000) };
+      setDeshacer(anterior);
+    }
+    recargar();
+  };
+
+  /** ↩︎ Vuelve a poner el plato de antes y quita el que acaba de proponer la IA. */
+  const volverAtras = async () => {
+    const p = pendiente.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pendiente.current = null;
+    setDeshacer(null);
+    const { anterior } = p;
+    const ahora = (await getPlan(anterior.fecha, anterior.fecha)).find((h) => h.momento === anterior.momento);
+    const ok = await guardarHueco(anterior.fecha, anterior.momento, {
+      receta_id: anterior.receta_id, texto: anterior.texto, raciones: anterior.raciones, extras: anterior.extras,
+    });
+    if (!ok) return setFallo("No se ha podido deshacer.");
+    if (ahora?.receta_id && ahora.receta_id !== anterior.receta_id) await limpiarRecetaIA(ahora.receta_id);
     recargar();
   };
 
@@ -108,6 +147,25 @@ export function TabMenu({ hoy, quien, recetas, version, onCambio, abrirReceta }:
       )}
 
       {fallo && <div style={{ marginBottom: 10 }}><Aviso>{fallo}</Aviso></div>}
+
+      <AnimatePresence>
+        {deshacer && (
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }}
+            style={{
+              position: "fixed", left: 16, right: 16, bottom: "calc(env(safe-area-inset-bottom) + 18px)", zIndex: 60,
+              display: "flex", alignItems: "center", gap: 10, padding: "12px 14px", borderRadius: 16,
+              background: BCN.tinta, color: "white", boxShadow: "0 8px 28px rgba(0,0,0,0.25)",
+            }}>
+            <span style={{ flex: 1, fontSize: 13.5, lineHeight: 1.3 }}>
+              Plato cambiado{deshacer.receta_id && porId.get(deshacer.receta_id) ? `. Antes: ${porId.get(deshacer.receta_id)!.nombre}` : ""}
+            </span>
+            <button onClick={volverAtras}
+              style={{ padding: "8px 12px", borderRadius: 10, border: "none", background: "white", color: BCN.tinta, fontSize: 13.5, fontWeight: 700, cursor: "pointer", flexShrink: 0 }}>
+              ↩︎ Deshacer
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Días */}
       <AnimatePresence mode="wait" initial={false}>
@@ -175,6 +233,11 @@ export function TabMenu({ hoy, quien, recetas, version, onCambio, abrirReceta }:
       <HojaHueco
         hueco={editando}
         actual={editando ? hueco(editando.fecha, editando.momento) : null}
+        hoy={hoy}
+        nombreEn={(f, m) => {
+          const h = hueco(f, m);
+          return h?.receta_id ? porId.get(h.receta_id)?.nombre ?? "Algo puesto" : h?.texto ?? null;
+        }}
         recetas={recetas}
         quien={quien}
         onCerrar={() => setEditando(null)}
@@ -264,9 +327,12 @@ function Plato({ momento, hueco, receta, cargando, cambiando, onTocar, onOtra }:
 
 const TEXTOS_LIBRES = ["Fuera de casa", "Sobras", "Libre", "Cena con amigos"];
 
-function HojaHueco({ hueco, actual, recetas, quien, onCerrar, onCambio, abrirReceta }: {
+function HojaHueco({ hueco, actual, hoy, nombreEn, recetas, quien, onCerrar, onCambio, abrirReceta }: {
   hueco: { fecha: string; momento: Momento } | null;
   actual: Hueco | null;
+  hoy: string;
+  /** Lo que hay puesto en un hueco (para "Pasar a otro día"). */
+  nombreEn: (fecha: string, momento: Momento) => string | null;
   recetas: Receta[];
   quien: string;
   onCerrar: () => void;
@@ -280,9 +346,10 @@ function HojaHueco({ hueco, actual, recetas, quien, onCerrar, onCambio, abrirRec
   const [valorando, setValorando] = useState(false);
   const [valor, setValor] = useState<Valoracion | null>(null);
   const [comoLaHacemos, setComoLaHacemos] = useState("");
+  const [moviendo, setMoviendo] = useState(false);
 
   useEffect(() => {
-    setBusqueda(""); setEligiendo(false); setError(null); setPensando(false);
+    setBusqueda(""); setEligiendo(false); setError(null); setPensando(false); setMoviendo(false);
     setValorando(false); setValor(null); setComoLaHacemos("");
   }, [hueco?.fecha, hueco?.momento]);
 
@@ -315,6 +382,14 @@ function HojaHueco({ hueco, actual, recetas, quien, onCerrar, onCambio, abrirRec
   const quitar = async () => {
     if (!hueco) return;
     await vaciarHueco(hueco.fecha, hueco.momento);
+    onCambio();
+    onCerrar();
+  };
+
+  const pasarA = async (fecha: string, momento: Momento) => {
+    if (!actual) return;
+    const ok = await moverHueco(actual, fecha, momento);
+    if (!ok) return setError("No se ha podido mover.");
     onCambio();
     onCerrar();
   };
@@ -411,6 +486,46 @@ function HojaHueco({ hueco, actual, recetas, quien, onCerrar, onCambio, abrirRec
             <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
               <BotonPeque onClick={alternarHecho}>{actual.hecho ? "↩︎ No hecho" : "✅ Hecho"}</BotonPeque>
               <BotonPeque onClick={quitar}>🗑 Quitar</BotonPeque>
+            </div>
+          )}
+
+          {actual && (actual.receta_id || actual.texto) && !actual.hecho && hueco && (
+            <div style={{ marginBottom: 14 }}>
+              {!moviendo ? (
+                <BotonPeque ancho onClick={() => setMoviendo(true)}>📅 Pasar a otro día</BotonPeque>
+              ) : (
+                <div style={{ borderRadius: 14, border: `1px solid ${BCN.arenaOsc}`, background: "white", padding: "10px 10px 4px" }}>
+                  <p style={{ fontSize: 12.5, color: BCN.humo, margin: "0 2px 8px" }}>
+                    ¿A qué día? Si allí ya hay algo, se intercambian.
+                  </p>
+                  {Array.from({ length: 8 }, (_, i) => sumarDias(hoy, i)).map((f) => (
+                    <div key={f} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                      <span style={{ width: 62, flexShrink: 0, fontSize: 13, fontWeight: 600, color: BCN.tinta }}>
+                        {f === hoy ? "Hoy" : `${diaCorto(f)} ${numeroDia(f)}`}
+                      </span>
+                      {(["comida", "cena"] as Momento[]).map((m) => {
+                        const aqui = f === hueco.fecha && m === hueco.momento;
+                        const hay = aqui ? null : nombreEn(f, m);
+                        return (
+                          <button key={m} disabled={aqui} onClick={() => pasarA(f, m)}
+                            style={{
+                              flex: 1, minWidth: 0, padding: "7px 8px", borderRadius: 10, textAlign: "left",
+                              border: `1px solid ${aqui ? BCN.teja : BCN.arenaOsc}`, background: aqui ? `${BCN.teja}12` : "white",
+                              cursor: aqui ? "default" : "pointer",
+                            }}>
+                            <span style={{ display: "block", fontSize: 11, fontWeight: 700, color: aqui ? BCN.teja : BCN.humo }}>
+                              {MOMENTOS[m].label}{aqui ? " · aquí" : ""}
+                            </span>
+                            <span style={{ display: "block", fontSize: 11.5, color: hay ? BCN.tinta : BCN.humo, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {aqui ? "—" : hay ? `⇄ ${hay}` : "Libre"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

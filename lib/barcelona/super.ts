@@ -390,12 +390,12 @@ export async function getPlan(desde: string, hasta: string): Promise<Hueco[]> {
 
 export async function guardarHueco(
   fecha: string, momento: Momento,
-  datos: { receta_id: string | null; texto: string | null; raciones?: number },
+  datos: { receta_id: string | null; texto: string | null; raciones?: number; extras?: Extras | null },
 ): Promise<boolean> {
   const { error } = await supabase
     .from("super_plan")
     .upsert(
-      { fecha, momento, receta_id: datos.receta_id, texto: datos.texto?.trim() || null, raciones: datos.raciones ?? 2, hecho: false, extras: null },
+      { fecha, momento, receta_id: datos.receta_id, texto: datos.texto?.trim() || null, raciones: datos.raciones ?? 2, hecho: false, extras: datos.extras ?? null },
       { onConflict: "fecha,momento" },
     );
   return !error;
@@ -404,6 +404,38 @@ export async function guardarHueco(
 export async function vaciarHueco(fecha: string, momento: Momento): Promise<boolean> {
   const { error } = await supabase.from("super_plan").delete().eq("fecha", fecha).eq("momento", momento);
   return !error;
+}
+
+/**
+ * Pasa un plato a otro día. Si allí ya había algo, se intercambian;
+ * si no, el hueco de origen se queda libre.
+ */
+export async function moverHueco(h: Hueco, fecha: string, momento: Momento): Promise<boolean> {
+  if (h.fecha === fecha && h.momento === momento) return true;
+  const { data: destino } = await supabase
+    .from("super_plan").select("*").eq("fecha", fecha).eq("momento", momento).maybeSingle();
+  const d = destino as Hueco | null;
+  const contenido = (x: Hueco) => ({ receta_id: x.receta_id, texto: x.texto, raciones: x.raciones, extras: x.extras ?? null, hecho: false });
+  const { error } = await supabase.from("super_plan")
+    .upsert({ fecha, momento, ...contenido(h) }, { onConflict: "fecha,momento" });
+  if (error) return false;
+  if (d && (d.receta_id || d.texto)) {
+    const { error: e2 } = await supabase.from("super_plan")
+      .upsert({ fecha: h.fecha, momento: h.momento, ...contenido(d) }, { onConflict: "fecha,momento" });
+    return !e2;
+  }
+  return vaciarHueco(h.fecha, h.momento);
+}
+
+/**
+ * Borra una receta que puso la IA si nadie la llegó a usar: ni cocinada,
+ * ni valorada, ni fija, ni en ningún día del menú. Para no llenar el recetario.
+ */
+export async function limpiarRecetaIA(id: string): Promise<void> {
+  const { data: usada } = await supabase.from("super_plan").select("id").eq("receta_id", id).limit(1);
+  if (usada && usada.length) return;
+  await supabase.from("super_recetas").delete()
+    .eq("id", id).eq("origen", "ia").eq("veces", 0).eq("fijo", false).is("valoracion", null);
 }
 
 /** Marca un hueco como cocinado y suma una vez a su receta. */
@@ -914,7 +946,7 @@ export interface CompraDelMenu {
 }
 
 export type PeticionCocina =
-  | { accion: "plan"; huecos: { fecha: string; momento: Momento }[]; deseo?: string }
+  | { accion: "plan"; huecos: { fecha: string; momento: Momento }[]; deseo?: string; conservar?: boolean }
   | { accion: "proponer"; huecos: { fecha: string; momento: Momento }[]; deseo?: string; evitar?: string[] }
   | { accion: "aplicar"; propuestas: Propuesta[]; compra?: boolean }
   | { accion: "foto"; foto_url: string; texto?: string }
